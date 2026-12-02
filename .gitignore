@@ -12,5 +12,4 @@ target/
 crates/*/pkg/
 
 # Todo
-docs/
 openspec/
