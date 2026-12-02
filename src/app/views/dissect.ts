@@ -10,7 +10,7 @@
 import { h, hex, toast, errMsg, select, iconBtn, modal, copyText, clear, parseNum } from "../ui";
 import { rpc, DissectSaved } from "../api";
 import { Ctx } from "../ctx";
-import { fromHex } from "../../wasm/leb";
+import { fromHex, utf8Decode } from "../../wasm/leb";
 import { readVal, fmtVal, ValType, TYPE_INFO } from "../../shared/codec";
 import { parseAddressExpr, formatChain } from "../../shared/addrexpr";
 import {
@@ -192,7 +192,7 @@ export function dissectPane(ctx: Ctx, openHex: (addr: number) => void) {
     const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
     if (f.type === "string") {
       let n = 0; while (n < f.size && bytes[f.off + n] !== 0) n++;
-      return JSON.stringify(new TextDecoder("utf-8", { fatal: false }).decode(bytes.subarray(f.off, f.off + n)));
+      return JSON.stringify(utf8Decode(bytes.subarray(f.off, f.off + n)));
     }
     if (f.type === "ptr") return hx(dv.getUint32(f.off, true), 8);
     const v = readVal(dv, f.off, f.type as ValType);

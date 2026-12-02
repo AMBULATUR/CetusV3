@@ -2,7 +2,7 @@ import { h, hex, hexByte, parseNum, toast, errMsg, select, field, copyText, icon
 import { rpc } from "../api";
 import { poller } from "../poll";
 import { Ctx, View } from "../ctx";
-import { fromHex, hex as hexStr } from "../../wasm/leb";
+import { fromHex, hex as hexStr, utf8Decode } from "../../wasm/leb";
 import { dissectPane } from "./dissect";
 import { TYPE_INFO, ValType, readVal, writeVal, parseVal, fmtVal, bytesToBits, VAL_TYPES, dec } from "../../shared/codec";
 
@@ -193,7 +193,7 @@ export function memoryView(ctx: Ctx): View {
     ro("hex", Array.from(raw).map(hexByte).join(" "));
     ro("bin", bytesToBits(raw.slice(0, 4), false));
     ro("ascii", Array.from(raw).map((c) => (c >= 0x20 && c < 0x7f ? String.fromCharCode(c) : ".")).join(""));
-    try { ro("utf-8", new TextDecoder("utf-8", { fatal: false }).decode(raw).replace(/[\x00-\x1f]/g, "·")); } catch { /* ignore */ }
+    try { ro("utf-8", utf8Decode(raw).replace(/[\x00-\x1f]/g, "·")); } catch { /* ignore */ }
     ro("utf-16", new TextDecoder("utf-16le").decode(raw.slice(0, raw.length & ~1)).replace(/[\x00-\x1f]/g, "·"));
     const w = slice(4);
     if (w) {

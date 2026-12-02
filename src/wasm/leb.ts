@@ -95,8 +95,19 @@ export class Reader {
 const dec = typeof TextDecoder !== "undefined" ? new TextDecoder("utf-8") : null;
 const enc = typeof TextEncoder !== "undefined" ? new TextEncoder() : null;
 
-export function utf8Decode(b: Uint8Array): string {
-  return dec ? dec.decode(b) : String.fromCharCode(...b);
+/**
+ * Decode UTF-8 bytes. TextDecoder.decode() throws on views backed by a
+ * SharedArrayBuffer ("The provided ArrayBufferView value must not be shared"),
+ * so shared views are copied into a regular buffer first.
+ */
+export function utf8Decode(b: Uint8Array, decoder: TextDecoder | null = dec): string {
+  if (decoder) {
+    const shared = typeof SharedArrayBuffer !== "undefined" && b.buffer instanceof SharedArrayBuffer;
+    return decoder.decode(shared ? b.slice() : b);
+  }
+  let s = "";
+  for (let k = 0; k < b.length; k += 8192) s += String.fromCharCode.apply(null, b.subarray(k, k + 8192) as unknown as number[]);
+  return s;
 }
 export function utf8Encode(s: string): Uint8Array {
   return enc ? enc.encode(s) : Uint8Array.from(s, (c) => c.charCodeAt(0));

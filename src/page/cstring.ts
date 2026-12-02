@@ -1,4 +1,6 @@
 /** Reading / writing NUL-terminated strings in linear memory (UTF-8 or UTF-16LE). */
+import { utf8Decode } from "../wasm/leb";
+
 export type StrEncoding = "utf8" | "utf16";
 
 export function readCString(buf: ArrayBufferLike, addr: number, enc: StrEncoding, maxChars: number): string {
@@ -19,7 +21,7 @@ export function readCString(buf: ArrayBufferLike, addr: number, enc: StrEncoding
   const limit = Math.min(u8.length, addr + Math.max(1, maxChars) * 4);
   let chars = 0;
   while (e < limit && u8[e] !== 0) { if ((u8[e]! & 0xc0) !== 0x80) chars++; if (chars > maxChars) break; e++; }
-  return new TextDecoder("utf-8").decode(u8.subarray(addr, e));
+  return utf8Decode(u8.subarray(addr, e));
 }
 
 /** Size in bytes (including the terminator) the text needs. */

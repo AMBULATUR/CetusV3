@@ -1,4 +1,5 @@
 import { MatchSpec, compileMatcher } from "../shared/matcher";
+import { utf8Decode } from "../wasm/leb";
 
 export type StrEnc = "ascii" | "utf16" | "utf8";
 
@@ -111,7 +112,7 @@ export class StringStore {
         if (chars >= minLen && chars <= maxLen) {
           if (this.count >= cap) { this.truncated = true; break; }
           const slice = mem.subarray(s, Math.min(i, s + MAX_TEXT * 4));
-          const text = multi ? dec.decode(slice) : String.fromCharCode.apply(null, slice as unknown as number[]);
+          const text = multi ? utf8Decode(slice, dec) : String.fromCharCode.apply(null, slice as unknown as number[]);
           this.add(s, chars, i - s, multi ? 2 : 0, text);
         }
         i++;
