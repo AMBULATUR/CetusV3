@@ -1,4 +1,5 @@
 import { toast, errMsg, quietFor } from "./ui";
+import type { Anchor } from "../shared/anchor";
 
 export interface InstInfo {
   id: number; url: string; created: number; memBytes: number; hasMemory: boolean; shared: boolean;
@@ -158,6 +159,10 @@ export interface Bookmark {
   ptrCandidates?: { base: number; offsets: number[]; global?: number }[];
   /** settings of the scan that produced the candidates (so a later scan can use the same ones) */
   ptrParams?: { maxOff: number; levels: number; staticLo: number; staticHi: number; maxFrontier: number; maxResults: number; requireVtable?: boolean; useGlobals?: boolean };
+  /** ⚓ anchor: GUID keys + a tolerant fingerprint, so the value can be found again after the app was updated */
+  anchor?: Anchor;
+  /** where the anchor last re-found the value (used while the stored path / address no longer matches) */
+  anchorHint?: number;
 }
 export interface LineBp { func: number; off: number; enabled: boolean; cond?: string; pause?: boolean; text?: string }
 /** the Struct Dissect session: roots, expanded pointers and the fields the user renamed / retyped */

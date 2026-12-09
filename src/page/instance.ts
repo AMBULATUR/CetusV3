@@ -16,6 +16,9 @@ import { ScriptManager, RunRequest } from "./scripting";
 import { compileCondition } from "./script";
 import type { BpFound } from "../wasm/rewrite";
 import { readCString, writeCString } from "./cstring";
+import { Anchor, KeySpec, CompiledAnchor, captureAnchor, compileAnchor, verifyAt, explainAt, suggestKeys } from "../shared/anchor";
+import { AnchorScan } from "./anchorscan";
+import { repairChain } from "./repair";
 
 export interface Frame { fn: number; off: number; origOff: number | null; name: string }
 interface Slot { addr: number; size: number; flags: number; hard: boolean }
@@ -55,6 +58,9 @@ export class CetusInstance {
   private memRate = new Map<number, { t: number; n: number }>();
   private exportsBy: Map<number, string[]> | null = null;
   ptrScan: PointerScan | null = null;
+  /** anchor searches by caller-chosen key (the cheat table's auto re-find and the anchor dialog use different keys) */
+  anchorJobs = new Map<string, AnchorScan>();
+  private anchorCache = new Map<string, CompiledAnchor | null>();
   /** watch table in linear memory (threaded modules): shared with every Web Worker running this module */
   wm: WatchMem | null = null;
   private ringTimer: ReturnType<typeof setInterval> | null = null;
@@ -546,18 +552,32 @@ export class CetusInstance {
   op_trace_clear() { this.traceCounts?.fill(0); return true; }
 
   // ---- cheat-table helpers: one round trip per user action ------------------------
-  op_cheat_poll(a: { items: { addr?: number; ptr?: Chain; type: string; len?: number }[] }) {
+  op_cheat_poll(a: { items: { addr?: number; ptr?: Chain; type: string; len?: number; anchor?: Anchor; hint?: number }[] }) {
     const buf = this.buf();
     const dv = new DataView(buf);
     return a.items.map((it) => {
       let addr = it.addr ?? -1;
       if (it.ptr) { const r = resolveChain(buf, it.ptr, this.gv); addr = r ?? -1; }
-      if (it.type === "str8" || it.type === "str16") {
-        if (addr < 0 || addr >= dv.byteLength) return { a: addr, v: null };
-        return { a: addr, v: readCString(buf, addr, it.type === "str16" ? "utf16" : "utf8", Math.min(it.len ?? 128, 1024)) };
+      // anchored rows: is the stored path / address still the object the anchor describes? If not, use the re-found address
+      let extra: { ok?: boolean; via?: string; score?: number } = {};
+      if (it.anchor) {
+        const c = this.compiledAnchor(it.anchor);
+        if (c) {
+          const v = addr >= 0 ? verifyAt(c, dv, dv.byteLength, addr) : { score: -1, d: 0 };
+          let ok = v.score >= c.a.minScore;
+          extra = { ok, score: v.score };
+          if (!ok && it.hint !== undefined && it.hint >= 0) {
+            const hv = verifyAt(c, dv, dv.byteLength, it.hint);
+            if (hv.score >= c.a.minScore) { addr = it.hint; ok = true; extra = { ok, via: "hint", score: hv.score }; }
+          }
+        }
       }
-      if (!isValType(it.type) || addr < 0 || addr + TYPE_INFO[it.type].size > dv.byteLength) return { a: addr, v: null };
-      return { a: addr, v: enc(readVal(dv, addr, it.type)) };
+      if (it.type === "str8" || it.type === "str16") {
+        if (addr < 0 || addr >= dv.byteLength) return { a: addr, v: null, ...extra };
+        return { a: addr, v: readCString(buf, addr, it.type === "str16" ? "utf16" : "utf8", Math.min(it.len ?? 128, 1024)), ...extra };
+      }
+      if (!isValType(it.type) || addr < 0 || addr + TYPE_INFO[it.type].size > dv.byteLength) return { a: addr, v: null, ...extra };
+      return { a: addr, v: enc(readVal(dv, addr, it.type)), ...extra };
     });
   }
   /** freeze an address (hard = inside the store instruction, timer = JS loop). Returns the locked value. */
@@ -711,6 +731,93 @@ export class CetusInstance {
   op_ptr_resolve(a: { chains: Chain[] }) {
     const buf = this.buf();
     return a.chains.map((c) => resolveChain(buf, c, this.gv));
+  }
+
+  // ---- anchors: re-find a value by what surrounds it (GUID keys + a tolerant fingerprint) ---------------
+  private compiledAnchor(a: Anchor): CompiledAnchor | null {
+    const key = JSON.stringify(a);
+    let c = this.anchorCache.get(key);
+    if (c === undefined) {
+      try { c = compileAnchor(a); } catch { c = null; }
+      if (this.anchorCache.size > 64) this.anchorCache.clear();
+      this.anchorCache.set(key, c);
+    }
+    return c;
+  }
+  /** build (or, with `merge`, refine) an anchor from the live memory around `addr` */
+  op_anchor_capture(a: { addr: number; type: ValType; before?: number; after?: number; keys?: KeySpec[]; merge?: Anchor | null; slide?: number; minScore?: number }) {
+    if (!isValType(a.type)) throw new Error("bad type");
+    return captureAnchor(this.buf(), a.addr, a.type, {
+      ...(a.before !== undefined ? { before: a.before } : {}), ...(a.after !== undefined ? { after: a.after } : {}),
+      ...(a.keys ? { keys: a.keys } : {}), ...(a.merge ? { merge: a.merge } : {}),
+      ...(a.slide !== undefined ? { slide: a.slide } : {}), ...(a.minScore !== undefined ? { minScore: a.minScore } : {}),
+    });
+  }
+  /** GUID-looking words around an address (to pick keys from) */
+  op_anchor_suggest(a: { addr: number; before?: number; after?: number }) {
+    return suggestKeys(this.buf(), a.addr, a.before, a.after);
+  }
+  op_anchor_start(a: { key: string; anchor: Anchor; lo?: number; hi?: number }) {
+    this.anchorJobs.get(a.key)?.cancel();
+    const sc = new AnchorScan(() => this.buf(), a.anchor, { ...(a.lo !== undefined ? { lo: a.lo } : {}), ...(a.hi !== undefined ? { hi: a.hi } : {}) });
+    this.anchorJobs.delete(a.key);
+    this.anchorJobs.set(a.key, sc);
+    while (this.anchorJobs.size > 8) { const k = this.anchorJobs.keys().next().value as string; this.anchorJobs.get(k)?.cancel(); this.anchorJobs.delete(k); }
+    void sc.run();
+    return true;
+  }
+  op_anchor_status(a: { key: string }) {
+    const s = this.anchorJobs.get(a.key);
+    if (!s) return { started: false, running: false, progress: 0, hits: 0, seedHits: 0, truncated: false, error: null as string | null, verdict: null };
+    return { started: true, running: s.running, progress: s.progress, hits: s.hits.length, seedHits: s.seedHits, truncated: s.truncated, error: s.error, verdict: s.running ? null : s.verdict() };
+  }
+  op_anchor_results(a: { key: string; offset?: number; limit?: number; type?: ValType }) {
+    const s = this.anchorJobs.get(a.key);
+    if (!s) return { total: 0, rows: [] };
+    const dv = this.dv();
+    const o = (a.offset ?? 0) | 0;
+    const rows = s.hits.slice(o, o + clampLimit(a.limit, 50)).map((h) => ({
+      ...h,
+      v: a.type && isValType(a.type) && h.addr + TYPE_INFO[a.type].size <= dv.byteLength ? enc(readVal(dv, h.addr, a.type)) : null,
+    }));
+    return { total: s.hits.length, rows };
+  }
+  op_anchor_cancel(a: { key: string }) { this.anchorJobs.get(a.key)?.cancel(); return true; }
+  /** which fields of the anchor match at `addr`, and what is there now */
+  op_anchor_explain(a: { addr: number; anchor: Anchor }) {
+    const c = compileAnchor(a.anchor);
+    const dv = this.dv();
+    const len = dv.byteLength;
+    const ex = explainAt(c, dv, len, a.addr);
+    const seedAddr = a.addr - ex.d + c.seed.f.off;
+    const fields = a.anchor.fields.map((f, idx) => {
+      const at = f.key ? seedAddr + (f.off - c.seed.f.off) : a.addr + f.off;
+      const t: ValType = f.kind === "ptr" ? "u32" : f.type;
+      const now = at >= 0 && at + TYPE_INFO[t].size <= len ? fmtLocked(t, readVal(dv, at, t)) : null;
+      return { idx, ok: ex.flags[idx] ?? null, at, now };
+    });
+    return { score: ex.score, d: ex.d, fields };
+  }
+  /**
+   * The old pointer path no longer reaches `target` (found with the anchor): try the likely repairs (moved static
+   * cell, drifted offsets) and report which saved paths work again, cheapest first.
+   */
+  op_anchor_repair(a: { chain: Chain; target: number; type?: ValType; staticLo?: number; staticHi?: number; offWindow?: number; baseWindow?: number; maxChanged?: number }) {
+    const r = this.op_ptr_staticRange();
+    const buf = this.buf();
+    const dv = new DataView(buf);
+    const out = repairChain(buf, {
+      chain: a.chain, target: a.target, staticLo: a.staticLo ?? r.lo, staticHi: a.staticHi ?? r.hi,
+      ...(a.offWindow !== undefined ? { offWindow: a.offWindow } : {}), ...(a.baseWindow !== undefined ? { baseWindow: a.baseWindow } : {}),
+      ...(a.maxChanged !== undefined ? { maxChanged: a.maxChanged } : {}),
+      globals: this.op_ptr_globals().map((g) => ({ idx: g.idx, value: g.value })),
+    });
+    const rows = out.results.map((x) => {
+      const now = resolveChain(buf, x.chain, this.gv);
+      const v = a.type && isValType(a.type) && now !== null && now + TYPE_INFO[a.type].size <= dv.byteLength ? enc(readVal(dv, now, a.type)) : null;
+      return { ...x, now, v };
+    });
+    return { rows, truncated: out.truncated, range: { lo: a.staticLo ?? r.lo, hi: a.staticHi ?? r.hi } };
   }
 
   // ---- text rows ------------------------------------------------------------------

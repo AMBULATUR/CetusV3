@@ -5,6 +5,7 @@ import { Ctx, View } from "../ctx";
 import { VAL_TYPES, TYPE_INFO, ValType, dec, fmtVal } from "../../shared/codec";
 import { parseAddressExpr, formatChain } from "../../shared/addrexpr";
 import { rowIdentifier } from "../../page/script";
+import { openAnchorModal } from "./anchor";
 
 const ROW_TYPES: [string, string][] = [...VAL_TYPES.map((t) => [t, t] as [string, string]), ["str8", "text (utf-8)"], ["str16", "text (utf-16)"]];
 const isText = (t: string) => t === "str8" || t === "str16";
@@ -25,7 +26,17 @@ export function cheatView(ctx: Ctx): View {
   const res = new Map<string, { a: number; v: string | null }>();
   let editing = false;
   const sizeOf = (b: Bookmark) => (isText(b.type) ? Math.max(1, b.len ?? 1) : TYPE_INFO[b.type as ValType]?.size ?? 4);
-  const eff = (b: Bookmark): number => (b.ptr ? res.get(b.id)?.a ?? -1 : b.addr);
+  const eff = (b: Bookmark): number => (b.ptr ? res.get(b.id)?.a ?? -1 : b.anchor ? res.get(b.id)?.a ?? b.addr : b.addr);
+  /** anchor state per row: ok = path/address matches the anchor, hint = re-found by the anchor, broken, healing */
+  const anchorState = new Map<string, "ok" | "hint" | "broken" | "healing">();
+  const healing = new Set<string>();
+  const healFailed = new Map<string, number>();
+  const badge = (b: Bookmark): Node | null => {
+    if (!b.anchor) return null;
+    const st = anchorState.get(b.id);
+    const txt = st === "hint" ? "⚓ re-found" : st === "broken" ? "⚓ lost" : st === "healing" ? "⚓ searching…" : "⚓";
+    return h("span", { class: st === "broken" ? "warn" : st === "hint" ? "ok" : "muted", title: st === "broken" ? "the stored path / address no longer matches the anchor, and the anchor found no clear candidate — open ⚓" : st === "hint" ? "the stored path / address no longer matched; the row follows the address the anchor found" : "anchor matches" }, "  " + txt);
+  };
   const wflags = (b: Bookmark) => (b.watchW ? 2 : 0) | (b.watchR ? 1 : 0);
   const fail = (undo: () => void, e: unknown) => { undo(); toast(errMsg(e), "error"); render(); };
 
@@ -63,8 +74,8 @@ export function cheatView(ctx: Ctx): View {
     { title: "Description", render: (b) => { const i = h("input", { type: "text", value: b.desc, placeholder: "description (= name in scripts)", spellcheck: false, title: b.desc ? "script name: " + (rowIdentifier(b.desc) || "(none)") : "give the row a description to use it in scripts" }); i.addEventListener("change", () => { b.desc = i.value; i.title = b.desc ? "script name: " + (rowIdentifier(b.desc) || "(none)") : ""; void ctx.saveData(); }); return i; } },
     { title: "Address", width: "230px", render: (b) => {
       const a = eff(b);
-      if (!b.ptr) { const l = link(hex(b.addr), () => ctx.openMemory(b.addr), "show in memory view (double-click to edit the address)"); l.addEventListener("dblclick", (e) => { e.preventDefault(); openAddModal(b); }); return l; }
-      return h("span", { title: fmtChain(b.ptr) + "  (double-click to edit)", ondblclick: () => openAddModal(b) }, a >= 0 ? link(hex(a), () => ctx.openMemory(a), "show in memory view") : h("span", { class: "warn" }, "unresolved"), h("span", { class: "muted" }, "  ⛓ " + fmtChain(b.ptr)));
+      if (!b.ptr) { const l = link(hex(a), () => ctx.openMemory(a), "show in memory view (double-click to edit the address)"); l.addEventListener("dblclick", (e) => { e.preventDefault(); openAddModal(b); }); return h("span", null, l, badge(b)); }
+      return h("span", { title: fmtChain(b.ptr) + "  (double-click to edit)", ondblclick: () => openAddModal(b) }, a >= 0 ? link(hex(a), () => ctx.openMemory(a), "show in memory view") : h("span", { class: "warn" }, "unresolved"), h("span", { class: "muted" }, "  ⛓ " + fmtChain(b.ptr)), badge(b));
     } },
     { title: "Type", width: "150px", render: (b) => {
       const sel = select<string>(ROW_TYPES, b.type, (v) => { const wasText = isText(b.type); b.type = v; if (isText(v) && !b.len) b.len = 32; if (b.freeze && isText(v)) { b.freeze = false; void rpc("cheat.release", { addr: eff(b), size: sizeOf(b) }).catch(() => {}); } void ctx.saveData(); if (wasText !== isText(v)) render(); void poll.now(); });
@@ -90,8 +101,9 @@ export function cheatView(ctx: Ctx): View {
     { title: "Watch", width: "92px", render: (b) => h("span", { class: "row", style: { gap: "2px", flexWrap: "nowrap" } },
       h("button", { class: "icon " + (b.watchW ? "on" : ""), title: "break on write — find what writes to this address", onclick: () => toggleWatch(b, "W") }, "W"),
       h("button", { class: "icon " + (b.watchR ? "on" : ""), title: "break on read — find what reads this address", onclick: () => toggleWatch(b, "R") }, "R")) },
-    { title: "", width: "96px", render: (b) => h("span", { class: "row", style: { gap: "2px", flexWrap: "nowrap" } },
+    { title: "", width: "124px", render: (b) => h("span", { class: "row", style: { gap: "2px", flexWrap: "nowrap" } },
       iconBtn("⌖", "show in memory view", () => { const a = eff(b); if (a >= 0) ctx.openMemory(a); }),
+      iconBtn("⚓", b.anchor ? "anchor — find this value again after an app update (GUID keys + fingerprint)" : "create an anchor: re-find this value after an app update, even when the pointer path broke", () => { if (isText(b.type)) return void toast("text rows cannot be anchored", "info"); openAnchorModal(ctx, b, { eff, changed: () => { res.delete(b.id); anchorState.delete(b.id); render(); } }); }, b.anchor ? "on" : ""),
       iconBtn("⛓", b.ptr ? "pointer path — saved candidates / rescan / unlink" : "find a pointer path (offset finder) so this address survives restarts", () => openPointerModal(b), b.ptr || b.ptrCandidates?.length ? "on" : ""),
       iconBtn("✕", "remove", () => remove(b), "danger")) },
   ], { empty: "Cheat table is empty — add addresses from Scanner, Strings or Memory view (＋)" });
@@ -192,7 +204,7 @@ export function cheatView(ctx: Ctx): View {
   const poll = poller("pollCheat", async () => {
     const bms = ctx.data().bookmarks;
     if (!bms.length || editing) return;
-    const out: { a: number; v: any }[] = await rpc("cheat.poll", { items: bms.map((b) => ({ ...(b.ptr ? { ptr: b.ptr } : { addr: b.addr }), type: b.type, ...(b.len ? { len: b.len } : {}) })) }, undefined, true);
+    const out: { a: number; v: any; ok?: boolean; via?: string }[] = await rpc("cheat.poll", { items: bms.map((b) => ({ ...(b.ptr ? { ptr: b.ptr } : { addr: b.addr }), type: b.type, ...(b.len ? { len: b.len } : {}), ...(b.anchor ? { anchor: b.anchor, ...(b.anchorHint !== undefined ? { hint: b.anchorHint } : {}) } : {}) })) }, undefined, true);
     bms.forEach((b, i) => {
       const o = out[i];
       if (!o) return;
@@ -201,12 +213,47 @@ export function cheatView(ctx: Ctx): View {
       res.set(b.id, { a: o.a, v: s });
       const inp = table.el.querySelector(`input[data-bid="${b.id}"]`) as HTMLInputElement | null;
       if (inp && document.activeElement !== inp) inp.value = s;
-      if (b.ptr && old && old.a !== o.a) {
+      if (b.anchor && o.ok !== undefined) {
+        const st = o.ok ? (o.via === "hint" ? "hint" : "ok") : healing.has(b.id) ? "healing" : "broken";
+        if (anchorState.get(b.id) !== st) { anchorState.set(b.id, st); render(); }
+        if (!o.ok && b.anchor.auto !== false) void heal(b);
+      }
+      if ((b.ptr || b.anchor) && old && old.a !== o.a) {
         if (b.freeze && o.a >= 0) { void rpc("cheat.release", { addr: old.a, size: sizeOf(b) }).catch(() => {}).then(() => rpc("cheat.freeze", { addr: o.a, type: b.type, mode: b.freezeMode ?? "hard", ...(b.freezeValue !== undefined ? { value: b.freezeValue } : {}), watchFlags: wflags(b) })).catch(() => {}); }
         render();
-      } else if (b.ptr && !old) render();
+      } else if ((b.ptr || b.anchor) && !old) render();
     });
   });
+  /**
+   * The stored path / address no longer matches the row's anchor (typically: the app was updated). Search memory for
+   * the anchor; apply the result only when it is clear (above the minimum and not tied with another candidate).
+   */
+  async function heal(b: Bookmark) {
+    if (!b.anchor || healing.size || Date.now() - (healFailed.get(b.id) ?? 0) < 15000) return;
+    healing.add(b.id); anchorState.set(b.id, "healing");
+    const key = "heal:" + b.id;
+    try {
+      await rpc("anchor.start", { key, anchor: b.anchor }, undefined, true);
+      let s: any;
+      do { await new Promise((r) => setTimeout(r, 200)); s = await rpc("anchor.status", { key }, undefined, true); } while (s.running);
+      if (s.error) throw new Error(s.error);
+      if (s.verdict?.ok) {
+        const hit = s.verdict.best as { addr: number; score: number };
+        b.anchorHint = hit.addr;
+        if (!b.ptr) b.addr = hit.addr;
+        void ctx.saveData();
+        toast(`⚓ ${b.desc || "row"} re-found at ${hex(hit.addr)} (${Math.round(hit.score * 100)}% match)${b.ptr ? " — open ⚓ to repair its pointer path" : ""}`, "ok", 5000);
+        healFailed.delete(b.id);
+      } else {
+        healFailed.set(b.id, Date.now());
+        anchorState.set(b.id, "broken");
+        toast(`⚓ ${b.desc || hex(b.addr)}: ${s.verdict?.reason ?? "anchor not found"}`, "info", 6000);
+      }
+    } catch (e) {
+      healFailed.set(b.id, Date.now());
+      toast(errMsg(e), "error");
+    } finally { healing.delete(b.id); render(); }
+  }
   function render() { table.setRows(ctx.data().bookmarks); applySel(); void poll.now(); }
 
   // ---- pointer-path finder ("offset finder") ------------------------------------------------
