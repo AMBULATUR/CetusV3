@@ -1,11 +1,12 @@
 import { h, hex, dataTable, toast, errMsg, iconBtn, link, select, download, parseNum, modal, field, fmtBytes } from "../ui";
-import { rpc, Bookmark } from "../api";
+import { rpc, Bookmark, getCurrent } from "../api";
 import { poller } from "../poll";
 import { Ctx, View } from "../ctx";
 import { VAL_TYPES, TYPE_INFO, ValType, dec, fmtVal } from "../../shared/codec";
 import { parseAddressExpr, formatChain } from "../../shared/addrexpr";
 import { rowIdentifier } from "../../page/script";
 import { openAnchorModal } from "./anchor";
+import { openCodeModal, applyCodeResult, Resolved } from "./codeanchor";
 
 const ROW_TYPES: [string, string][] = [...VAL_TYPES.map((t) => [t, t] as [string, string]), ["str8", "text (utf-8)"], ["str16", "text (utf-16)"]];
 const isText = (t: string) => t === "str8" || t === "str16";
@@ -26,16 +27,61 @@ export function cheatView(ctx: Ctx): View {
   const res = new Map<string, { a: number; v: string | null }>();
   let editing = false;
   const sizeOf = (b: Bookmark) => (isText(b.type) ? Math.max(1, b.len ?? 1) : TYPE_INFO[b.type as ValType]?.size ?? 4);
-  const eff = (b: Bookmark): number => (b.ptr ? res.get(b.id)?.a ?? -1 : b.anchor ? res.get(b.id)?.a ?? b.addr : b.addr);
+  const eff = (b: Bookmark): number => (b.ptr ? res.get(b.id)?.a ?? -1 : b.anchor || b.code ? res.get(b.id)?.a ?? b.addr : b.addr);
   /** anchor state per row: ok = path/address matches the anchor, hint = re-found by the anchor, broken, healing */
   const anchorState = new Map<string, "ok" | "hint" | "broken" | "healing">();
   const healing = new Set<string>();
   const healFailed = new Map<string, number>();
+  /** 🧬 code anchor state per row: ok = same build as captured, searching / waiting (for the game to run the code) / found / ambiguous / lost */
+  const codeState = new Map<string, "ok" | "searching" | "waiting" | "found" | "ambiguous" | "lost">();
+  const codeBusy = new Set<string>();
+  const codeTried = new Map<string, number>();
+  const codeBadge = (b: Bookmark): Node | null => {
+    if (!b.code) return null;
+    const st = codeState.get(b.id);
+    const txt = st === "found" ? "🧬 re-found" : st === "lost" ? "🧬 lost" : st === "ambiguous" ? "🧬 ambiguous" : st === "waiting" ? "🧬 waiting…" : st === "searching" ? "🧬 searching…" : "🧬";
+    const tip = st === "waiting" ? "the accessors were found in the new build; play until the game runs that code and the row will follow" : st === "lost" || st === "ambiguous" ? "the code anchor did not give a clear answer — open 🧬" : st === "found" ? "the row follows the address the code anchor found" : "code anchor";
+    return h("span", { class: st === "lost" || st === "ambiguous" ? "warn" : st === "found" ? "ok" : "muted", title: tip }, "  " + txt);
+  };
+  /** the app was updated (module id differs from the one the code anchors were captured from): find the value through its code */
+  async function healCode(b: Bookmark) {
+    const t = getCurrent();
+    const code = b.code;
+    if (!t || !code || code.auto === false) return;
+    const mid = t.info.moduleId;
+    if (!mid || mid === code.moduleId) { if (codeState.get(b.id) !== "ok" && codeState.get(b.id) !== "found") { codeState.set(b.id, "ok"); } return; }
+    if (codeBusy.size || Date.now() - (codeTried.get(b.id) ?? 0) < 2500) return;
+    codeBusy.add(b.id); codeTried.set(b.id, Date.now());
+    const prev = codeState.get(b.id);
+    try {
+      const args = { anchor: code, ...(b.anchor ? { data: b.anchor } : {}), type: b.type };
+      let r = await rpc<Resolved>("code.resolve", args, undefined, true);
+      if (r.sites.length && r.sites.every((s) => s.state === "nomatch")) {
+        codeState.set(b.id, "searching"); render();
+        const key = "codeheal:" + b.id;
+        await rpc("code.start", { key, anchor: code }, undefined, true);
+        let s: any;
+        do { await new Promise((x) => setTimeout(x, 200)); s = await rpc("code.status", { key }, undefined, true); } while (s.running);
+        if (s.error) throw new Error(s.error);
+        r = await rpc<Resolved>("code.resolve", args, undefined, true);
+      }
+      if (r.verdict.ok && r.verdict.best) {
+        const how = await applyCodeResult(b, r, r.verdict.best.addr);
+        codeState.set(b.id, "found"); void ctx.saveData();
+        toast(`🧬 ${b.desc || "row"} re-found at ${hex(r.verdict.best.addr)} (${Math.round(r.verdict.best.score * 100)}%) — ${how}`, "ok", 6000);
+      } else {
+        const st = r.waiting ? "waiting" : r.sites.some((s) => s.state === "ambiguous") || r.ballots.length > 1 ? "ambiguous" : "lost";
+        codeState.set(b.id, st);
+        if (prev !== st && st !== "waiting") toast(`🧬 ${b.desc || hex(b.addr)}: ${r.verdict.reason || r.sites.map((s) => s.reason).find(Boolean) || "not found"}`, "info", 7000);
+      }
+    } catch (e) { codeState.set(b.id, "lost"); if (prev !== "lost") toast(errMsg(e), "error"); }
+    finally { codeBusy.delete(b.id); render(); }
+  }
   const badge = (b: Bookmark): Node | null => {
-    if (!b.anchor) return null;
+    if (!b.anchor) return codeBadge(b);
     const st = anchorState.get(b.id);
     const txt = st === "hint" ? "⚓ re-found" : st === "broken" ? "⚓ lost" : st === "healing" ? "⚓ searching…" : "⚓";
-    return h("span", { class: st === "broken" ? "warn" : st === "hint" ? "ok" : "muted", title: st === "broken" ? "the stored path / address no longer matches the anchor, and the anchor found no clear candidate — open ⚓" : st === "hint" ? "the stored path / address no longer matched; the row follows the address the anchor found" : "anchor matches" }, "  " + txt);
+    return h("span", null, h("span", { class: st === "broken" ? "warn" : st === "hint" ? "ok" : "muted", title: st === "broken" ? "the stored path / address no longer matches the anchor, and the anchor found no clear candidate — open ⚓" : st === "hint" ? "the stored path / address no longer matched; the row follows the address the anchor found" : "anchor matches" }, "  " + txt), codeBadge(b));
   };
   const wflags = (b: Bookmark) => (b.watchW ? 2 : 0) | (b.watchR ? 1 : 0);
   const fail = (undo: () => void, e: unknown) => { undo(); toast(errMsg(e), "error"); render(); };
@@ -101,9 +147,10 @@ export function cheatView(ctx: Ctx): View {
     { title: "Watch", width: "92px", render: (b) => h("span", { class: "row", style: { gap: "2px", flexWrap: "nowrap" } },
       h("button", { class: "icon " + (b.watchW ? "on" : ""), title: "break on write — find what writes to this address", onclick: () => toggleWatch(b, "W") }, "W"),
       h("button", { class: "icon " + (b.watchR ? "on" : ""), title: "break on read — find what reads this address", onclick: () => toggleWatch(b, "R") }, "R")) },
-    { title: "", width: "124px", render: (b) => h("span", { class: "row", style: { gap: "2px", flexWrap: "nowrap" } },
+    { title: "", width: "150px", render: (b) => h("span", { class: "row", style: { gap: "2px", flexWrap: "nowrap" } },
       iconBtn("⌖", "show in memory view", () => { const a = eff(b); if (a >= 0) ctx.openMemory(a); }),
       iconBtn("⚓", b.anchor ? "anchor — find this value again after an app update (GUID keys + fingerprint)" : "create an anchor: re-find this value after an app update, even when the pointer path broke", () => { if (isText(b.type)) return void toast("text rows cannot be anchored", "info"); openAnchorModal(ctx, b, { eff, changed: () => { res.delete(b.id); anchorState.delete(b.id); render(); } }); }, b.anchor ? "on" : ""),
+      iconBtn("🧬", b.code ? "code anchor — find this value through the code that reads / writes it, after an app update" : "create a code anchor: pin the instructions that read / write this value, to find it again after an update (works without a GUID)", () => { if (isText(b.type)) return void toast("text rows cannot be anchored", "info"); openCodeModal(ctx, b, { eff, changed: () => { res.delete(b.id); codeState.delete(b.id); render(); } }); }, b.code ? "on" : ""),
       iconBtn("⛓", b.ptr ? "pointer path — saved candidates / rescan / unlink" : "find a pointer path (offset finder) so this address survives restarts", () => openPointerModal(b), b.ptr || b.ptrCandidates?.length ? "on" : ""),
       iconBtn("✕", "remove", () => remove(b), "danger")) },
   ], { empty: "Cheat table is empty — add addresses from Scanner, Strings or Memory view (＋)" });
@@ -218,11 +265,12 @@ export function cheatView(ctx: Ctx): View {
         if (anchorState.get(b.id) !== st) { anchorState.set(b.id, st); render(); }
         if (!o.ok && b.anchor.auto !== false) void heal(b);
       }
-      if ((b.ptr || b.anchor) && old && old.a !== o.a) {
+      if ((b.ptr || b.anchor || b.code) && old && old.a !== o.a) {
         if (b.freeze && o.a >= 0) { void rpc("cheat.release", { addr: old.a, size: sizeOf(b) }).catch(() => {}).then(() => rpc("cheat.freeze", { addr: o.a, type: b.type, mode: b.freezeMode ?? "hard", ...(b.freezeValue !== undefined ? { value: b.freezeValue } : {}), watchFlags: wflags(b) })).catch(() => {}); }
         render();
-      } else if ((b.ptr || b.anchor) && !old) render();
+      } else if ((b.ptr || b.anchor || b.code) && !old) render();
     });
+    for (const b of bms) if (b.code) void healCode(b);
   });
   /**
    * The stored path / address no longer matches the row's anchor (typically: the app was updated). Search memory for

@@ -1,9 +1,10 @@
 import { toast, errMsg, quietFor } from "./ui";
 import type { Anchor } from "../shared/anchor";
+import type { CodeAnchor } from "../shared/codeanchor";
 
 export interface InstInfo {
   id: number; url: string; created: number; memBytes: number; hasMemory: boolean; shared: boolean;
-  funcs: number; imported: number; moduleBytes: number; instrumented: boolean;
+  funcs: number; imported: number; moduleBytes: number; instrumented: boolean; moduleId?: string;
   features: { write: boolean; read: boolean; funcHooks: boolean; slots: number; funcSlots: number };
   patched: number[]; error: string | null; notes: string[]; hasNames: boolean; slotsUsed: number;
 }
@@ -163,6 +164,8 @@ export interface Bookmark {
   anchor?: Anchor;
   /** where the anchor last re-found the value (used while the stored path / address no longer matches) */
   anchorHint?: number;
+  /** 🧬 code anchor: the instructions that read / write this value, searched for in a new build of the app */
+  code?: CodeAnchor;
 }
 export interface LineBp { func: number; off: number; enabled: boolean; cond?: string; pause?: boolean; text?: string }
 /** the Struct Dissect session: roots, expanded pointers and the fields the user renamed / retyped */
