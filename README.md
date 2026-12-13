@@ -84,20 +84,6 @@ The search breadth and the number of kept paths are adjustable for large heaps.
 * **hard** – reverts the value *inside the wasm store instruction* (no flicker; needs write instrumentation; limited by watch slots, default 8).
 * **timer** – a JS loop re-writes the value (unlimited, works even if instrumentation is unavailable).
 
-## Why watch/freeze/patch-search were broken, and what changed
-
-* **Watchpoints/freeze**: the old code rewrote modules with a 2020 parser (`wail.min.js`) that cannot round-trip modern wasm
-  (bulk-memory, sign-ext, SIMD, atomics, exceptions, multi-value, …). On any parse problem it silently fell back to the
-  *un-instrumented* binary, so nothing ever fired. It is replaced by a new TypeScript rewriter (`src/wasm/`) driven by one full opcode
-  table. Modules that still can’t be instrumented now say so (header badge + Tools → Diagnostics) instead of failing silently, and
-  Cetus degrades step by step (without read hooks → without instrumentation → without patches).
-* **Function search / patching**: the page script `import()`ed a Rust-crate JS file via a relative path, which can never resolve from
-  the page context. Function listing/disassembly now use the built-in parser. The Rust crate (`crates/`, absent from the zip) is no
-  longer needed — no `wasm-pack`/Rust toolchain.
-* **Popup closing**: analysis state lives in the page, not in the popup or service worker; the workspace is a normal tab and can be
-  closed/reopened freely. WebAssembly apps in `<iframe>`s are detected.
-* Page script now runs as a manifest `world: "MAIN"` content script (works on pages with strict CSP); build is plain esbuild.
-* Fixed along the way: `i64` values no longer go through floats; scans keep results in typed arrays (no 1000-result cap).
 
 ## Notes & limits
 * WebAssembly created inside **Web Workers** is not reachable from an extension content script.
