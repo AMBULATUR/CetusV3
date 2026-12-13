@@ -19,6 +19,8 @@ import { readCString, writeCString } from "./cstring";
 import { Anchor, KeySpec, CompiledAnchor, captureAnchor, compileAnchor, verifyAt, explainAt, suggestKeys } from "../shared/anchor";
 import { AnchorScan } from "./anchorscan";
 import { repairChain } from "./repair";
+import { CodeOps } from "./codeops";
+import type { CodeAnchor, CodeSite } from "../shared/codeanchor";
 
 export interface Frame { fn: number; off: number; origOff: number | null; name: string }
 interface Slot { addr: number; size: number; flags: number; hard: boolean }
@@ -65,6 +67,7 @@ export class CetusInstance {
   wm: WatchMem | null = null;
   private ringTimer: ReturnType<typeof setInterval> | null = null;
   scripts = new ScriptManager();
+  code = new CodeOps(this);
   imports: { hit: (k: number, s: number) => void; fhit: (s: number, i: number) => void; bp: (id: number, ea: number, bits: bigint) => void; bpl: (id: number, idx: number, bits: bigint) => void };
   // ---- line breakpoints
   bpState: { enabled: boolean; cond: string; condFn: ((v: Record<string, number>) => boolean) | null; pause: boolean; count: number; rate: { t: number; n: number } }[] = [];
@@ -258,6 +261,7 @@ export class CetusInstance {
       funcs: m?.funcTypeIdx.length ?? 0,
       imported: m?.numImportedFuncs ?? 0,
       moduleBytes: this.rec.orig.length,
+      moduleId: this.rec.model ? this.rec.moduleId() : "",
       instrumented: !!this.rec.rr?.instrumented,
       features: this.features,
       patched: this.rec.rr?.patched ?? [],
@@ -643,6 +647,7 @@ export class CetusInstance {
     return { lo: 0x100, hi, end, detected, source: detected ? source : "could not be detected (defaulting to the first 4 MiB — adjust it)", memLen, heapBase };
   }
   private gv = (i: number): number | null => this.globalValue(i);
+  gv2 = this.gv;
   /** current value of Wasm global `idx` (i32 only): our `__c_g<idx>` export, or the module's own export of it */
   globalValue(idx: number): number | null {
     const g = this.globalObj(idx);
@@ -819,6 +824,16 @@ export class CetusInstance {
     });
     return { rows, truncated: out.truncated, range: { lo: a.staticLo ?? r.lo, hi: a.staticHi ?? r.hi } };
   }
+
+  // ---- code anchors (see page/codeops.ts) ------------------------------------------------
+  op_code_hits(a: { addr: number; size?: number }) { return this.code.hits(a); }
+  op_code_capture(a: { func: number; off: number; before?: number; after?: number; delta?: number; id?: string }) { return this.code.capture(a); }
+  op_code_explain(a: { site: CodeSite; func: number; off: number }) { return this.code.explain(a); }
+  op_code_start(a: { key: string; anchor: CodeAnchor }) { return this.code.start(a); }
+  op_code_status(a: { key: string }) { return this.code.status(a); }
+  op_code_cancel(a: { key: string }) { return this.code.cancel(a); }
+  op_code_resolve(a: { anchor: CodeAnchor; data?: Anchor | null; type?: string }) { return this.code.resolve(a); }
+  op_code_rebase(a: { anchor: CodeAnchor; choose?: Record<string, { func: number; off: number }> }) { return this.code.rebase(a); }
 
   // ---- text rows ------------------------------------------------------------------
   op_writeStr(a: { addr: number; text: string; enc: "utf8" | "utf16"; cap?: number }) {

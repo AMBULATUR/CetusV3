@@ -3,6 +3,8 @@ import { moduleIdentity } from "../decomp/annotations";
 import { rewriteModule, RewriteResult, FunctionPatch, InstrumentConfig, BpRequest, CTRL } from "../wasm/rewrite";
 import { fromHex, fromBase64 } from "../wasm/leb";
 import { Analysis, analyze } from "../wasm/analysis";
+import { CodeMatcher, SiteResult } from "../wasm/codematch";
+import { CodeAnchor, sitesOn } from "../shared/codeanchor";
 
 export interface StoredFunctionPatch {
   index: number | string;
@@ -32,6 +34,8 @@ export interface PageConfig {
   lineBps: { func: number; off: number; enabled: boolean; cond?: string; pause?: boolean }[];
   /** where threaded (shared-memory) modules keep their watch table; must be a free, 8-byte aligned address */
   sharedCtrl?: number;
+  /** code anchors of this page's cheat-table rows: when the module changed they are searched for at load time */
+  codeAnchors?: { bid: string; anchor: CodeAnchor }[];
 }
 
 export const DEFAULT_CONFIG: PageConfig = {
@@ -93,6 +97,10 @@ export class ModuleRec {
   sharedCtrl: number = CTRL.DEFAULT_ADDR;
   /** pending async compile of the plain build (sync compile is capped at 8 MB on the main thread) */
   plainP: Promise<WebAssembly.Module | null> | null = null;
+  /** code-anchor sites matched against this module at load time (site id → result) */
+  codeMatches = new Map<string, SiteResult>();
+  /** line breakpoints that were added only to learn the address behind a code anchor ("func:off") */
+  codeBps = new Set<string>();
 
   constructor(bytes: Uint8Array, cfg: PageConfig) {
     this.orig = bytes.slice();
@@ -111,6 +119,7 @@ export class ModuleRec {
       return;
     }
     const bps: BpRequest[] = (cfg.lineBps ?? []).map((b) => ({ func: b.func, off: b.off, enabled: b.enabled }));
+    this.matchCodeAnchors(cfg, bps);
     const attempts: { label: string; cfg: InstrumentConfig | null; patches: FunctionPatch[]; bps: BpRequest[] }[] = [
       { label: "full instrumentation", cfg: cfg.instrument, patches, bps },
       { label: "without read hooks", cfg: { ...cfg.instrument, read: false }, patches, bps },
@@ -139,6 +148,39 @@ export class ModuleRec {
     }
     this.out = this.orig;
     this.rr = null;
+  }
+
+  /**
+   * Code anchors: if this is not the module the sites were captured from, find where their accessor instructions are
+   * now and compile a line breakpoint into each. The breakpoint reports the effective address the first time the game
+   * runs that code: that is the address of the value in this build. Bounded; never blocks the load for long.
+   */
+  private matchCodeAnchors(cfg: PageConfig, bps: BpRequest[]): void {
+    const list = (cfg.codeAnchors ?? []).filter((c) => c.anchor.auto !== false && c.anchor.moduleId !== this.moduleId());
+    if (!list.length || !this.model) return;
+    const t0 = performance.now();
+    try {
+      const sites = list.flatMap((c) => sitesOn(c.anchor).map((s) => ({ s, min: c.anchor.minScore })));
+      const mt = new CodeMatcher(this.model, sites.map((x) => x.s), { minScore: Math.min(...sites.map((x) => x.min)) });
+      while (!mt.step(50)) if (performance.now() - t0 > 8000) { this.notes.push("code anchors: search stopped after 8 s — open the 🧬 dialog to run it in the background"); return; }
+      const have = new Set(bps.map((b) => `${b.func}:${b.off}`));
+      let added = 0, matched = 0;
+      for (const r of mt.results()) {
+        this.codeMatches.set(r.id, r);
+        const min = sites.find((x) => x.s.id === r.id)?.min ?? 0.6;
+        const good = r.cands.filter((c) => c.score >= min * 0.9).slice(0, r.verdict.ok ? 1 : 3);
+        if (good.length) matched++;
+        for (const c of good) {
+          const k = `${c.func}:${c.off}`;
+          if (have.has(k) || bps.length >= CTRL.MAX_BPS) continue;
+          have.add(k); this.codeBps.add(k); added++;
+          bps.push({ func: c.func, off: c.off, enabled: true });
+        }
+      }
+      this.notes.push(`code anchors: ${matched}/${sites.length} accessor(s) found in the new build (${Math.round(performance.now() - t0)} ms), ${added} breakpoint(s) armed`);
+    } catch (e) {
+      this.notes.push("code anchors failed: " + (e as Error).message);
+    }
   }
 
   private tryParse(): void {

@@ -24,6 +24,10 @@ After an update:
 * Or open ⚓ and press **Find in memory**; each candidate shows its match %, slide and current value.
 * **Repair the old path**: given the re-found address, tries the usual breakages of the old pointer path — moved static cell (same offsets) and one or two drifted offsets (also with a nearby cell) — and lists the working paths, cheapest first. If nothing close works, scan a new path with ⛓ from the (now known) address.
 
+## No GUID near the value?
+
+Use a **code anchor 🧬** instead (or as well): it finds the value through the instructions that read / write it. See [CODE_ANCHORS.md](CODE_ANCHORS.md). When a row has both, the data anchor's agreement counts as an extra vote.
+
 ## Limits
 
 * Needs at least one exact, distinctive field (a GUID is ideal; 0/-1 are refused).
