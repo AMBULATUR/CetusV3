@@ -6,6 +6,27 @@ import { Analysis, analyze } from "../wasm/analysis";
 import { CodeMatcher, SiteResult } from "../wasm/codematch";
 import { CodeAnchor, sitesOn } from "../shared/codeanchor";
 
+/**
+ * An imported memory arrives populated by the application, so a control block placed in it cannot be proven
+ * free from the module alone. It is only trusted when the memory object is at hand (instantiate paths) and the
+ * whole block range currently reads as zero.
+ */
+function importedMemoryFree(model: ModuleModel | null, imports: unknown, ctrl: number): boolean {
+  try {
+    const imp = model?.imports.find((i) => i.kind === 2);
+    if (!imp || !imports || typeof imports !== "object") return false;
+    const mem = (imports as any)[imp.module]?.[imp.field];
+    if (!(mem instanceof WebAssembly.Memory)) return false;
+    const buf = mem.buffer;
+    if (ctrl < 0 || ctrl + CTRL.SIZE > buf.byteLength) return false;
+    const u8 = new Uint8Array(buf, ctrl, CTRL.SIZE);
+    for (let i = 0; i < u8.length; i++) if (u8[i] !== 0) return false;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export interface StoredFunctionPatch {
   index: number | string;
   /** v2: hex of instruction bytes */
@@ -102,7 +123,10 @@ export class ModuleRec {
   /** line breakpoints that were added only to learn the address behind a code anchor ("func:off") */
   codeBps = new Set<string>();
 
-  constructor(bytes: Uint8Array, cfg: PageConfig) {
+  /** imported memory 0 was handed to us and the control block range in it is all zero (see sharedUnsupported) */
+  importedFree = false;
+
+  constructor(bytes: Uint8Array, cfg: PageConfig, imports?: unknown) {
     this.orig = bytes.slice();
     this.out = this.orig;
     if (!cfg.enabled) { this.notes.push("Cetus disabled by settings"); this.tryParse(); return; }
@@ -118,6 +142,7 @@ export class ModuleRec {
       this.error = "parse failed: " + (e as Error).message;
       return;
     }
+    this.importedFree = importedMemoryFree(this.model, imports, this.sharedCtrl);
     const bps: BpRequest[] = (cfg.lineBps ?? []).map((b) => ({ func: b.func, off: b.off, enabled: b.enabled }));
     this.matchCodeAnchors(cfg, bps);
     const attempts: { label: string; cfg: InstrumentConfig | null; patches: FunctionPatch[]; bps: BpRequest[] }[] = [
@@ -129,7 +154,7 @@ export class ModuleRec {
     ];
     for (const a of attempts) {
       try {
-        const rr = rewriteModule(this.model, { instrument: a.cfg, patches: a.patches, bps: a.bps, shared: { ctrl: this.sharedCtrl } });
+        const rr = rewriteModule(this.model, { instrument: a.cfg, patches: a.patches, bps: a.bps, shared: { ctrl: this.sharedCtrl, importedMemoryFree: this.importedFree } });
         if (!WebAssembly.validate(rr.bytes as BufferSource)) {
           let why = "validation failed";
           try { new WebAssembly.Module(rr.bytes as BufferSource); } catch (e) { why = (e as Error).message; }
@@ -206,7 +231,7 @@ export class ModuleRec {
   workerBytes(): { bytes: Uint8Array; instrumented: boolean } {
     if (this.model && this.rr?.shared && this.instrument) {
       try {
-        const rr = rewriteModule(this.model, { instrument: { ...this.instrument, funcHooks: false }, patches: this.patchList, bps: this.rr.bp.reqs, shared: { ctrl: this.rr.shared.ctrl, ring: true } });
+        const rr = rewriteModule(this.model, { instrument: { ...this.instrument, funcHooks: false }, patches: this.patchList, bps: this.rr.bp.reqs, shared: { ctrl: this.rr.shared.ctrl, ring: true, importedMemoryFree: this.importedFree } });
         if (rr.shared?.ring && rr.K === 0 && WebAssembly.validate(rr.bytes as BufferSource)) return { bytes: rr.bytes, instrumented: true };
         this.notes.push("worker-safe instrumented build was not produced; workers get the plain module");
       } catch (e) {

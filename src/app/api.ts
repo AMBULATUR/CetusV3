@@ -1,6 +1,7 @@
 import { toast, errMsg, quietFor } from "./ui";
 import type { Anchor } from "../shared/anchor";
 import type { CodeAnchor } from "../shared/codeanchor";
+import { pageKeyFromUrl } from "../shared/pagekey";
 
 export interface InstInfo {
   id: number; url: string; created: number; memBytes: number; hasMemory: boolean; shared: boolean;
@@ -8,7 +9,8 @@ export interface InstInfo {
   features: { write: boolean; read: boolean; funcHooks: boolean; slots: number; funcSlots: number };
   patched: number[]; error: string | null; notes: string[]; hasNames: boolean; slotsUsed: number;
 }
-export interface Target { key: string; tabId: number; frameId: number; inst: number; title: string; tabUrl: string; info: InstInfo }
+/** `frameUrl` is the URL the browser reports for the sending frame (never taken from the page's own message) */
+export interface Target { key: string; tabId: number; frameId: number; inst: number; title: string; tabUrl: string; frameUrl: string; info: InstInfo }
 
 type Listener = () => void;
 const targets = new Map<string, Target>();
@@ -40,10 +42,10 @@ async function tabInfo(tabId: number) {
   return tabTitles.get(tabId) ?? { title: "", url: "" };
 }
 
-async function upsert(tabId: number, frameId: number, info: InstInfo) {
+async function upsert(tabId: number, frameId: number, info: InstInfo, frameUrl: string) {
   const key = `${tabId}:${frameId}:${info.id}`;
   const ti = await tabInfo(tabId);
-  const t: Target = { key, tabId, frameId, inst: info.id, title: ti.title, tabUrl: ti.url, info };
+  const t: Target = { key, tabId, frameId, inst: info.id, title: ti.title, tabUrl: ti.url, frameUrl: frameUrl || ti.url, info };
   const old = targets.get(key);
   const had = !!old;
   const sig = (i: InstInfo) => [i.memBytes, i.funcs, i.instrumented, i.hasMemory, i.error, i.patched.length, i.features.write, i.features.read, i.features.funcHooks].join("|");
@@ -86,7 +88,7 @@ export function initApi(): void {
     if (!msg || msg.cetus !== "event" || sender.tab?.id === undefined) return;
     const tabId = sender.tab.id;
     const frameId = sender.frameId ?? 0;
-    if (msg.type === "instance") void upsert(tabId, frameId, msg.data as InstInfo);
+    if (msg.type === "instance") void upsert(tabId, frameId, msg.data as InstInfo, sender.url ?? "");
     else if (msg.type === "quit") removeWhere((t) => t.tabId === tabId && t.frameId === frameId);
     else {
       const t = getTargets().find((x) => x.tabId === tabId && x.frameId === frameId && (msg.data?.inst === undefined || x.inst === msg.data.inst));
@@ -143,9 +145,10 @@ export async function reloadTarget(): Promise<void> {
 }
 
 // ------------------------------------------------------------ persistence ---
+// Derived from the frame URL the browser attached to the message, not from `info.url`: the latter is page-controlled.
 export const pageKey = (t: Target | null = current): string => {
   if (!t) return "";
-  try { const u = new URL(t.info.url.startsWith("http") ? t.info.url : "http://" + t.info.url); return u.host + u.pathname; } catch { return t.info.url; }
+  return pageKeyFromUrl(t.frameUrl);
 };
 
 export interface Bookmark {

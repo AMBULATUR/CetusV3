@@ -29,11 +29,11 @@ export function installHooks(opts: {
   Object.defineProperty(window, "__cetusNative", { value: N, enumerable: false });
   const modRecs = new WeakMap<object, ModuleRec>();
 
-  const prepare = (src: BufferSource): ModuleRec => {
+  const prepare = (src: BufferSource, imports?: unknown): ModuleRec => {
     const t0 = performance.now();
     let rec: ModuleRec;
     try {
-      rec = new ModuleRec(toU8(src), opts.cfg());
+      rec = new ModuleRec(toU8(src), opts.cfg(), imports);
     } catch (e) {
       console.error("[cetus] module processing crashed; loading original", e);
       rec = new ModuleRec(new Uint8Array(0), { ...opts.cfg(), enabled: false });
@@ -51,9 +51,24 @@ export function installHooks(opts: {
     return inst;
   };
   // Cetus must never break the host page: every bookkeeping step is guarded.
+  // Exports that only exist because Cetus added them (the memory, watch globals, ...) must not be visible to
+  // the page: they would hand it memory the original module deliberately kept private.
+  const hideInternalExports = (inst: CetusInstance, instance: WebAssembly.Instance | null) => {
+    try {
+      if (!instance) return;
+      const original = new Set((inst.rec.model?.exports ?? []).map((e) => e.name));
+      const real = instance.exports as Record<string, unknown>;
+      const keys = Object.keys(real);
+      if (!keys.some((n) => n.startsWith("__c_") && !original.has(n))) return;
+      const pub: Record<string, unknown> = Object.create(null);
+      for (const n of keys) if (!(n.startsWith("__c_") && !original.has(n))) pub[n] = real[n];
+      Object.defineProperty(instance, "exports", { value: Object.freeze(pub), enumerable: true, configurable: true });
+    } catch { /* leave the exports as they are */ }
+  };
   const finish = (inst: CetusInstance, instance: WebAssembly.Instance | null, importObject: any) => {
     try {
       inst.attach(instance, importObject);
+      hideInternalExports(inst, instance);
       opts.registry.instances.push(inst);
       opts.emit("instance", inst.info());
       opts.log(`instance #${inst.id} ready` + (inst.memory ? `, memory ${(inst.memory.buffer.byteLength / 65536) | 0} pages` : ", NO MEMORY FOUND"));
@@ -153,6 +168,20 @@ export function installHooks(opts: {
     };
   }
 
+  // ---- streaming ------------------------------------------------------------
+  // Same gatekeeping as the native streaming API: a Response that is not a successful, non-opaque
+  // `application/wasm` response must be rejected instead of being compiled as bytes.
+  const streamBytes = async (src: Response | Promise<Response>): Promise<ArrayBuffer> => {
+    const res = (await src) as Response;
+    if (!res || typeof res.arrayBuffer !== "function" || !res.headers) throw new TypeError("WebAssembly streaming: argument must be a Response or a Promise<Response>");
+    if (res.type === "opaque" || res.type === "opaqueredirect" || res.type === "error") throw new TypeError("WebAssembly streaming: response is not CORS-same-origin");
+    if (!res.ok) throw new TypeError(`WebAssembly streaming: HTTP status code is not ok (${res.status})`);
+    const essence = (res.headers.get("Content-Type") ?? "").split(";")[0]!.trim().toLowerCase();
+    if (essence !== "application/wasm") throw new TypeError("WebAssembly streaming: incorrect response MIME type. Expected 'application/wasm'.");
+    if (res.bodyUsed) throw new TypeError("WebAssembly streaming: response body has already been consumed");
+    return res.arrayBuffer();
+  };
+
   // ---- compile --------------------------------------------------------------
   W.compile = async function (src: BufferSource) {
     await withTimeout();
@@ -163,8 +192,7 @@ export function installHooks(opts: {
   };
   if (N.compileStreaming) {
     W.compileStreaming = async function (src: Response | Promise<Response>) {
-      const res = await src;
-      const buf = await res.arrayBuffer();
+      const buf = await streamBytes(src);
       await withTimeout();
       const rec = prepare(buf);
       const mod = await N.compile(rec.out);
@@ -185,7 +213,7 @@ export function installHooks(opts: {
       return instance;
     }
     await withTimeout();
-    const rec = prepare(src);
+    const rec = prepare(src, imports);
     const inst = makeInstance(rec, imports);
     const res = await N.instantiate(rec.out, imports);
     modRecs.set(res.module, rec);
@@ -195,10 +223,9 @@ export function installHooks(opts: {
   if (N.instantiateStreaming) {
     W.instantiateStreaming = async function (src: Response | Promise<Response>, imports?: any) {
       imports = imports ?? {};
-      const res = await src;
-      const buf = await res.arrayBuffer();
+      const buf = await streamBytes(src);
       await withTimeout();
-      const rec = prepare(buf);
+      const rec = prepare(buf, imports);
       const inst = makeInstance(rec, imports);
       const out = await N.instantiate(rec.out, imports);
       modRecs.set(out.module, rec);

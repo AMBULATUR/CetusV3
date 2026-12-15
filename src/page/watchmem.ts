@@ -38,8 +38,17 @@ export class WatchMem {
 
   private slotAddr(s: number): number { return this.ctrl + CTRL.SLOTS + s * CTRL.SLOT_STRIDE; }
 
-  /** Stamp the magic word (fresh memory is zero). Safe to call repeatedly. */
-  init(): void { this.wr(this.i32(), this.ctrl, CTRL.MAGIC | 0); }
+  /**
+   * Stamp the magic word (fresh memory is zero). Safe to call repeatedly. Never overwrites a word that is
+   * neither zero nor our magic: that is application data, and the block is not ours. Returns false then.
+   */
+  init(): boolean {
+    const a = this.i32();
+    const cur = this.rd(a, this.ctrl) | 0;
+    if (cur !== 0 && cur !== (CTRL.MAGIC | 0)) return false;
+    this.wr(a, this.ctrl, CTRL.MAGIC | 0);
+    return true;
+  }
 
   /** Arm slot `s`. The flags word is written last, so a thread never sees a half-written slot as armed. */
   arm(s: number, addr: number, size: number, flags: number, value: bigint): void {

@@ -92,6 +92,12 @@ export interface SharedWatchOptions {
    * breakpoints are left out. This is the build handed to Web Workers.
    */
   ring?: boolean;
+  /**
+   * The caller verified that the control block range of an IMPORTED memory is unused (all zero) right now.
+   * Without it an imported memory is rejected: its contents belong to the application, and instrumented
+   * loads / stores would read them as watchpoint flags, addresses and freeze values.
+   */
+  importedMemoryFree?: boolean;
 }
 
 export interface RewriteOptions {
@@ -867,9 +873,10 @@ function nameSet(slots: number, funcSlots: number): GlobalNames {
 }
 
 /** Why a control block cannot live at `ctrl` in this module (null = it can). */
-export function sharedUnsupported(m: ModuleModel, ctrl: number): string | null {
+export function sharedUnsupported(m: ModuleModel, ctrl: number, importedMemoryFree = false): string | null {
   const mem = m.memories[0];
   if (!mem) return "module has no memory";
+  if (mem.imported && !importedMemoryFree) return "memory is imported and its contents are not known to be unused at the control block";
   if (!mem.limits.shared) return "memory is not shared";
   if (mem.limits.memory64) return "memory64";
   if (!Number.isInteger(ctrl) || ctrl < 8 || (ctrl & 7) !== 0) return "control block address must be 8-byte aligned";
@@ -905,7 +912,7 @@ export function rewriteModule(m: ModuleModel, opts: RewriteOptions = {}): Rewrit
   // ---- watch table in shared linear memory? (threaded builds) ----------------------------------------
   let shared: { ctrl: number; ring: boolean } | null = null;
   if (opts.shared && (doWrite || doRead)) {
-    const why = sharedUnsupported(m, opts.shared.ctrl);
+    const why = sharedUnsupported(m, opts.shared.ctrl, !!opts.shared.importedMemoryFree);
     if (why) warnings.push(`shared-memory watchpoints disabled: ${why}`);
     else shared = { ctrl: opts.shared.ctrl, ring: !!opts.shared.ring };
   }

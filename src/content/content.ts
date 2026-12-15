@@ -4,12 +4,17 @@
  */
 import { comboFromEvent } from "../shared/hotkey";
 import { SCRIPTS_KEY, Script, normalizeStore, rowsForScript } from "../shared/scriptstore";
+import { pageKeyFromUrl } from "../shared/pagekey";
 
 const FLAG = "__cetusContentLoaded";
 if (!(window as any)[FLAG]) {
   (window as any)[FLAG] = true;
 
-  const pageKey = () => location.host + location.pathname;
+  // includes the scheme (except for https), so http://x/p and https://x/p never share saved data
+  const pageKey = () => pageKeyFromUrl(location.href);
+  /** an instance announced itself in this frame: only then are script sources handed to the page */
+  let seenInstance = false;
+  const EVT_TYPES = new Set(["instance", "hits", "quit"]);
   let cfgJson: string | null = null;
 
   const pushConfig = () => { if (cfgJson) window.dispatchEvent(new CustomEvent("cetus:cfg", { detail: cfgJson })); };
@@ -59,10 +64,22 @@ if (!(window as any)[FLAG]) {
     });
   }
 
+  // Page scripts can dispatch this event too, so nothing in it is trusted: only known event types are relayed,
+  // the envelope is rebuilt (the page cannot override `cetus`), and the url an instance reports is replaced by
+  // the real location of this frame. The workspace derives its persistence key from the browser-provided
+  // sender URL, never from anything in the payload.
   window.addEventListener("cetus:evt", (e) => {
     try {
       if (!chrome.runtime?.id) return;
-      chrome.runtime.sendMessage({ cetus: "event", ...JSON.parse((e as CustomEvent).detail) }).catch(() => {});
+      const m = JSON.parse((e as CustomEvent).detail);
+      if (!m || typeof m !== "object" || typeof m.type !== "string" || !EVT_TYPES.has(m.type)) return;
+      let data = m.data;
+      if (m.type === "instance") {
+        if (!data || typeof data !== "object") return;
+        data = { ...data, url: location.host + location.pathname };
+        seenInstance = true;
+      }
+      chrome.runtime.sendMessage({ type: m.type, data, cetus: "event" }).catch(() => {});
     } catch { /* no listener / context invalidated */ }
   });
 
@@ -90,6 +107,7 @@ if (!(window as any)[FLAG]) {
   void loadScripts();
 
   async function runScript(s: Script) {
+    if (!seenInstance) return; // no WebAssembly instance announced in this frame: do not put script source on the page's event bus
     let bms: any[] = [];
     try { bms = ((await chrome.storage.local.get("cetusPageData")).cetusPageData?.[pageKey()]?.bookmarks ?? []) as any[]; } catch { /* ignore */ }
     const r = await callPage(-1, "script.run", { id: s.id, name: s.name, code: s.code, rows: rowsForScript(bms), silent: s.silent }, 15000);
@@ -103,6 +121,7 @@ if (!(window as any)[FLAG]) {
   }
 
   window.addEventListener("keydown", (e) => {
+    if (!e.isTrusted) return; // synthetic KeyboardEvents dispatched by the page are not a user pressing a hotkey
     if (!scripts.length || e.repeat) return;
     const combo = comboFromEvent(e);
     if (!combo) return;

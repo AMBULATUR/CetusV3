@@ -12,11 +12,10 @@
 import { DEFAULT_CONFIG, PageConfig } from "./module-rec";
 import { installHooks, Registry } from "./hooks";
 
-declare global {
-  interface Window { __cetus?: unknown }
-}
-
-if (!(window as any).__cetus) {
+// Nothing is published on `window` for page scripts to find: the instance registry (and with it every
+// WebAssembly.Memory) stays inside this closure. Double injection is detected through the native-function
+// holder that installHooks() defines, which carries no analysis state.
+if (!Object.prototype.hasOwnProperty.call(window, "__cetusNative")) {
   const cfg: PageConfig = { ...DEFAULT_CONFIG };
   let resolveReady: () => void;
   const readyP = new Promise<void>((r) => (resolveReady = r));
@@ -69,7 +68,6 @@ if (!(window as any).__cetus) {
 
   window.addEventListener("pagehide", () => emit("quit", { all: true }));
 
-  Object.defineProperty(window, "__cetus", { value: { registry, cfg }, enumerable: false });
   installHooks({ cfg: () => cfg, ready: () => readyP, registry, emit, log });
   window.dispatchEvent(new CustomEvent("cetus:hello"));
 }

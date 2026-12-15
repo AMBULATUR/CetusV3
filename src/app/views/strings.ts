@@ -1,4 +1,4 @@
-import { h, hex, pager, dataTable, toast, errMsg, link, iconBtn, download, rowsToCsv, select, field, filterBar, copyText, parseNum } from "../ui";
+import { h, hex, pager, dataTable, toast, errMsg, link, iconBtn, download, rowsToCsv, neutralizeFormula, select, field, filterBar, copyText, parseNum } from "../ui";
 import { rpc } from "../api";
 import { Ctx, View } from "../ctx";
 
@@ -84,7 +84,7 @@ export function stringsView(ctx: Ctx): View {
       await new Promise((r2) => setTimeout(r2, 0));
     }
     if (fmt === "txt") download("strings.txt", all.map((r) => r.text).join("\n"));
-    else if (fmt === "tsv") download("strings.tsv", all.map((r) => `${hex(r.addr)}\t${r.text.replace(/[\t\r\n]+/g, " ")}`).join("\n"));
+    else if (fmt === "tsv") download("strings.tsv", all.map((r) => `${hex(r.addr)}\t${neutralizeFormula(r.text.replace(/[\t\r\n]+/g, " "))}`).join("\n"));
     else if (fmt === "csv") download("strings.csv", rowsToCsv([["address", "length", "encoding", "string"], ...all.map((r) => [hex(r.addr), r.len, r.enc, r.text])]), "text/csv");
     else download("strings.json", JSON.stringify(all.map((r) => ({ address: r.addr, hex: hex(r.addr), length: r.len, encoding: r.enc, text: r.text })), null, 1), "application/json");
     status.textContent = `exported ${all.length.toLocaleString()} strings`;

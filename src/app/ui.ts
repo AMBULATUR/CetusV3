@@ -275,6 +275,4 @@ export function field(label: string, control: Node, hint?: string): HTMLElement 
   return h("label", { class: "field", title: hint }, h("span", null, label), control);
 }
 
-export function rowsToCsv(rows: (string | number)[][]): string {
-  return rows.map((r) => r.map((c) => { const s = String(c); return /[",\n\r]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; }).join(",")).join("\r\n");
-}
+export { neutralizeFormula, rowsToCsv } from "../shared/csv";

@@ -110,7 +110,7 @@ export class CetusInstance {
     const sh = this.rec.rr?.shared;
     if (sh && this.memory) {
       this.wm = new WatchMem(this.memory, sh.ctrl);
-      this.wm.init();
+      if (!this.wm.init()) this.rec.notes.push(`shared watch table: 0x${sh.ctrl.toString(16)} already holds application data; the magic word was not written`);
     }
     const nf = (m?.funcTypeIdx.length ?? 0);
     this.traceCounts = new Uint32Array(nf);
