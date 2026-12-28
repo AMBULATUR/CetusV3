@@ -1,6 +1,6 @@
 import { ModuleRec, PageConfig } from "./module-rec";
 import { WatchMem } from "./watchmem";
-import { ScanSession, ScanParams, parsePattern, findPattern } from "./scan";
+import { ScanSession, AllScan, ScanParams, parsePattern, findPattern } from "./scan";
 import { StringStore, StringScanParams, StringQuery } from "./strings";
 import { ValType, TYPE_INFO, isValType, readVal, writeVal, parseVal, enc, Val, fmtVal } from "../shared/codec";
 import { MatchSpec, compileMatcher } from "../shared/matcher";
@@ -44,6 +44,7 @@ export class CetusInstance {
   exps: Record<string, any> = {};
   created = Date.now();
   scan = new ScanSession();
+  all: AllScan | null = null;
   strings = new StringStore();
   pattern: { addrs: number[]; len: number; truncated: boolean; kind: string } | null = null;
   slots: (Slot | null)[] = [];
@@ -367,16 +368,26 @@ export class CetusInstance {
   // ---- value scanning -----------------------------------------------------
   op_scan_first(a: ScanParams) {
     this.pattern = null;
-    this.scan.first(this.buf(), { ...a, upper: a.upper || this.buf().byteLength });
+    this.all = null;
+    const p = { ...a, upper: a.upper || this.buf().byteLength };
+    if ((a.type as string) === "all") {
+      const all = new AllScan();
+      all.first(this.buf(), p);
+      this.scan.reset();
+      this.all = all;
+    } else this.scan.first(this.buf(), p);
     return this.scanState();
   }
   op_scan_next(a: ScanParams) {
-    this.scan.next(this.buf(), { ...a, type: this.scan.type, upper: a.upper || this.buf().byteLength });
+    if (this.all) this.all.next(this.buf(), { ...a, upper: a.upper || this.buf().byteLength });
+    else this.scan.next(this.buf(), { ...a, type: this.scan.type, upper: a.upper || this.buf().byteLength });
     return this.scanState();
   }
-  op_scan_reset() { this.scan.reset(); this.pattern = null; return this.scanState(); }
+  op_scan_reset() { this.scan.reset(); this.pattern = null; this.all = null; return this.scanState(); }
   scanState() {
-    return { count: this.pattern ? this.pattern.addrs.length : this.scan.count, type: this.scan.type, truncated: this.scan.truncated, started: this.scan.started, snapshot: !!this.scan.snapshot, pattern: !!this.pattern };
+    if (this.all) return { count: this.all.count, type: "all", truncated: this.all.truncated, started: true, snapshot: false, pattern: false };
+    // a text / byte search resets the number scan, but its results still count as a started scan
+    return { count: this.pattern ? this.pattern.addrs.length : this.scan.count, type: this.scan.type, truncated: this.pattern ? this.pattern.truncated : this.scan.truncated, started: this.scan.started || !!this.pattern, snapshot: !!this.scan.snapshot, pattern: !!this.pattern };
   }
   op_scan_page(a: { offset: number; limit: number }) {
     const limit = clampLimit(a.limit);
@@ -390,13 +401,15 @@ export class CetusInstance {
       });
       return { ...this.scanState(), rows };
     }
-    return { ...this.scanState(), rows: this.scan.page(this.buf(), Math.max(0, a.offset), limit).map((r) => ({ addr: r.addr, value: enc(r.value), prev: r.prev === null ? null : enc(r.prev) })) };
+    const found: { addr: number; type?: ValType; value: Val; prev: Val | null }[] = (this.all ?? this.scan).page(this.buf(), Math.max(0, a.offset), limit);
+    return { ...this.scanState(), rows: found.map((r) => ({ addr: r.addr, type: r.type, value: enc(r.value), prev: r.prev === null ? null : enc(r.prev) })) };
   }
   op_scan_export(a: { offset: number; limit: number }) { return this.op_scan_page({ offset: a.offset, limit: Math.min(a.limit, MAX_PAGE) }); }
   op_scan_pattern(a: { kind: "ascii" | "utf16" | "bytes"; text: string; lower: number; upper: number }) {
     const pat = parsePattern(a.kind, a.text);
     const r = findPattern(this.buf(), pat, a.lower || 0, a.upper || 0, 5_000_000);
     this.scan.reset();
+    this.all = null;
     this.pattern = { addrs: r.addrs, len: pat.bytes.length, truncated: r.truncated, kind: a.kind };
     return this.scanState();
   }

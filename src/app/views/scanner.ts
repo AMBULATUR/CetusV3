@@ -14,8 +14,10 @@ const NEXT: [string, string][] = [
 ];
 const TYPE_LABEL: Record<string, string> = { i32: "i32 (4 byte int)", u32: "u32 (4 byte unsigned)", f32: "f32 (float)", i64: "i64 (8 byte int)", u64: "u64", f64: "f64 (double)", i16: "i16", u16: "u16", i8: "i8", u8: "u8 (byte)" };
 
+type Row = { addr: number; type?: ValType; value: any; prev: any };
+
 export function scannerView(ctx: Ctx): View {
-  const typeSel = select<string>([...VAL_TYPES.map((t) => [t, TYPE_LABEL[t]!] as [string, string]), ["ascii", "Text (ASCII)"], ["utf16", "Text (UTF-16)"], ["bytes", "Bytes (hex, ?? wildcard)"]], "i32");
+  const typeSel = select<string>([["all", "All number types"] as [string, string], ...VAL_TYPES.map((t) => [t, TYPE_LABEL[t]!] as [string, string]), ["ascii", "Text (ASCII / UTF-8)"], ["utf16", "Text (UTF-16)"], ["bytes", "Bytes (hex, ?? wildcard)"]], "i32");
   const cmpSel = select<string>(FIRST, "eq");
   const v1 = h("input", { type: "text", class: "mono", placeholder: "value", spellcheck: false, style: { width: "180px" } });
   const v2 = h("input", { type: "text", class: "mono", placeholder: "to", spellcheck: false, style: { width: "120px", display: "none" } });
@@ -30,8 +32,9 @@ export function scannerView(ctx: Ctx): View {
   let started = false;
   let pattern = false;
   let total = 0;
-  let rows: { addr: number; value: any; prev: any }[] = [];
-  let type: ValType = "i32";
+  let rows: Row[] = [];
+  let type: ValType | "all" = "i32";
+  const rowType = (r: Row): ValType => r.type ?? (type === "all" ? "i32" : type);
 
   const isText = () => ["ascii", "utf16", "bytes"].includes(typeSel.value);
   const updateForm = () => {
@@ -47,7 +50,7 @@ export function scannerView(ctx: Ctx): View {
   };
   const setCmpList = () => {
     const cur = cmpSel.value;
-    cmpSel.replaceChildren(...(started ? NEXT : FIRST).map(([v, l]) => h("option", { value: v }, l)));
+    cmpSel.replaceChildren(...(started && !pattern ? NEXT : FIRST).map(([v, l]) => h("option", { value: v }, l)));
     if ([...cmpSel.options].some((o) => o.value === cur)) cmpSel.value = cur;
     updateForm();
   };
@@ -85,32 +88,35 @@ export function scannerView(ctx: Ctx): View {
   resetBtn.onclick = () => { void run(() => rpc("scan.reset")); v1.value = ""; };
 
   const pg = pager(() => void load());
-  const table = dataTable<{ addr: number; value: any; prev: any }>([
+  const table = dataTable<Row>([
     { title: "Address", render: (r) => link(hex(r.addr), () => ctx.openMemory(r.addr), "show in memory view") },
     { title: pattern ? "Bytes" : "Value", render: (r) => valueCell(r) },
+    { title: "Type", render: (r) => (pattern ? "" : rowType(r)), cls: "muted" },
     { title: "Previous", render: (r) => (r.prev === null ? "" : String(r.prev)), cls: "muted" },
     { title: "", render: (r) => h("span", { class: "row", style: { gap: "2px", flexWrap: "nowrap" } },
-      iconBtn("＋", "add to cheat table", () => void ctx.addBookmark(r.addr, pattern ? "u8" : type)),
+      iconBtn("＋", "add to cheat table", () => void ctx.addBookmark(r.addr, pattern ? "u8" : rowType(r))),
       iconBtn("⌖", "show in memory view", () => ctx.openMemory(r.addr)),
-      iconBtn("W", "find what writes to this address", () => void watch(r.addr, 2)),
-      iconBtn("R", "find what reads this address", () => void watch(r.addr, 1))), width: "130px" },
+      iconBtn("W", "find what writes to this address", () => void watch(r, 2)),
+      iconBtn("R", "find what reads this address", () => void watch(r, 1))), width: "130px" },
   ], { empty: "Run a scan to see results" });
 
-  const watch = async (addr: number, flags: number) => {
+  const watch = async (r: Row, flags: number) => {
+    const addr = r.addr;
     try {
-      const size = pattern ? 1 : Math.min(8, Number(/\d+/.exec(type)?.[0] ?? 8) / 8);
+      const size = pattern ? 1 : Math.min(8, Number(/\d+/.exec(rowType(r))?.[0] ?? 8) / 8);
       await rpc("watch.set", { addr, size: [1, 2, 4, 8].includes(size) ? size : 4, flags });
       toast(`Watching ${flags === 1 ? "reads" : "writes"} at ${hex(addr)} — see Debugger`, "ok");
       ctx.go("debugger");
     } catch (e) { toast(errMsg(e), "error"); }
   };
 
-  function valueCell(r: { addr: number; value: any }): Node {
+  function valueCell(r: Row): Node {
     if (pattern) return h("span", null, String(r.value));
-    const inp = h("input", { type: "text", value: fmtVal(type, dec(type, r.value)), spellcheck: false });
+    const t = rowType(r);
+    const inp = h("input", { type: "text", value: fmtVal(t, dec(t, r.value)), spellcheck: false });
     inp.addEventListener("keydown", async (e) => {
       if (e.key !== "Enter") return;
-      try { await rpc("write", { addr: r.addr, type, value: inp.value }); toast("written", "ok", 900); } catch (er) { toast(errMsg(er), "error"); }
+      try { await rpc("write", { addr: r.addr, type: t, value: inp.value }); toast("written", "ok", 900); } catch (er) { toast(errMsg(er), "error"); }
     });
     return inp;
   }
@@ -126,17 +132,17 @@ export function scannerView(ctx: Ctx): View {
   }
 
   const exportAll = async (kind: "csv" | "txt") => {
-    const out: (string | number)[][] = [["address", "value"]];
+    const out: (string | number)[][] = [["address", "value", "type"]];
     for (let off = 0; off < total; off += 5000) {
       const r = await rpc("scan.export", { offset: off, limit: 5000 });
-      for (const x of r.rows) out.push([hex(x.addr), x.value]);
+      for (const x of r.rows) out.push([hex(x.addr), x.value, pattern ? "bytes" : rowType(x)]);
       info.textContent = `Exporting ${Math.min(total, off + 5000).toLocaleString()} / ${total.toLocaleString()}…`;
     }
     download(`scan-results.${kind}`, kind === "csv" ? rowsToCsv(out) : out.slice(1).map((r) => r.join("\t")).join("\n"));
     info.textContent = `${total.toLocaleString()} results`;
     toast(`Exported ${total.toLocaleString()} results`, "ok");
   };
-  const addPage = async () => { for (const r of rows.slice(0, 200)) await ctx.addBookmark(r.addr, pattern ? "u8" : type); toast(`Added ${Math.min(rows.length, 200)} addresses`, "ok"); };
+  const addPage = async () => { for (const r of rows.slice(0, 200)) await ctx.addBookmark(r.addr, pattern ? "u8" : rowType(r)); toast(`Added ${Math.min(rows.length, 200)} addresses`, "ok"); };
 
   const el = h("div", { class: "view" },
     h("div", { class: "panel" },

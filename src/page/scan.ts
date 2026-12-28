@@ -66,6 +66,7 @@ export class ScanSession {
   prevBig = new BigInt64Array(0);
   count = 0;
   truncated = false;
+  max = MAX_RESULTS;
   /** true after a "unknown initial value" first scan */
   snapshot: { lo: number; hi: number; data: Uint8Array } | null = null;
   started = false;
@@ -144,7 +145,7 @@ export class ScanSession {
     for (let a = lo; a + size <= hi; a += step) {
       const v = readVal(dv, a, p.type);
       if (test(v, undefined)) {
-        if (this.count >= MAX_RESULTS) { this.truncated = true; break; }
+        if (this.count >= this.max) { this.truncated = true; break; }
         this.push(a, v);
       }
     }
@@ -206,6 +207,69 @@ export class ScanSession {
 }
 
 // ---------------------------------------------------------------------------
+// One scan over every number type at once
+// ---------------------------------------------------------------------------
+/** [signed or float type, unsigned twin used when the value only fits that one] */
+const FAMILIES: [ValType, ValType?][] = [["i32", "u32"], ["f32"], ["f64"], ["i64", "u64"], ["i16", "u16"], ["i8", "u8"]];
+const MAX_PER_TYPE = 1_000_000;
+
+function fits(t: ValType, p: ScanParams): boolean {
+  if (["unknown", "changed", "unchanged", "increased", "decreased"].includes(p.cmp)) return true;
+  const info = TYPE_INFO[t];
+  const texts = p.cmp === "between" ? [p.value, p.value2] : [p.value];
+  return texts.every((x) => {
+    const s = (x ?? "").trim();
+    if (info.float) return s !== "" && !Number.isNaN(Number(s));
+    if (!/^-?(\d+|0x[0-9a-f]+)$/i.test(s)) return false;
+    const n = s.startsWith("-") ? -BigInt(s.slice(1)) : BigInt(s);
+    const bits = BigInt(info.size * 8);
+    const min = info.signed ? -(1n << (bits - 1n)) : 0n;
+    return n >= min && n < min + (1n << bits);
+  });
+}
+
+export class AllScan {
+  private parts: ScanSession[] = [];
+
+  get count(): number { return this.parts.reduce((n, s) => n + s.count, 0); }
+  get truncated(): boolean { return this.parts.some((s) => s.truncated); }
+
+  first(buf: ArrayBufferLike, p: ScanParams): void {
+    if (p.cmp === "unknown") throw new Error("unknown initial value needs a single value type");
+    this.parts = [];
+    for (const [a, b] of FAMILIES) {
+      const type = fits(a, p) ? a : b && fits(b, p) ? b : null;
+      if (!type) continue;
+      const s = new ScanSession();
+      s.max = MAX_PER_TYPE;
+      s.first(buf, { ...p, type });
+      this.parts.push(s);
+    }
+    if (!this.parts.length) throw new Error("the value is not a number");
+  }
+
+  next(buf: ArrayBufferLike, p: ScanParams): void {
+    const usable = this.parts.filter((s) => fits(s.type, p));
+    if (!usable.length) throw new Error("the value is not a number");
+    for (const s of this.parts) {
+      if (usable.includes(s)) s.next(buf, { ...p, type: s.type });
+      else s.count = 0;
+    }
+  }
+
+  page(buf: ArrayBufferLike, offset: number, limit: number): { addr: number; type: ValType; value: Val; prev: Val | null }[] {
+    const out: { addr: number; type: ValType; value: Val; prev: Val | null }[] = [];
+    for (const s of this.parts) {
+      if (out.length >= limit) break;
+      if (offset >= s.count) { offset -= s.count; continue; }
+      for (const r of s.page(buf, offset, limit - out.length)) out.push({ ...r, type: s.type });
+      offset = 0;
+    }
+    return out;
+  }
+}
+
+// ---------------------------------------------------------------------------
 // Byte pattern search (ascii / utf-16 / hex with ?? wildcards)
 // ---------------------------------------------------------------------------
 export function parsePattern(kind: "ascii" | "utf16" | "bytes", text: string): { bytes: number[]; mask: boolean[] } {
@@ -221,11 +285,11 @@ export function parsePattern(kind: "ascii" | "utf16" | "bytes", text: string): {
     return { bytes: flat.map((t) => (t === "??" ? 0 : parseInt(t, 16))), mask: flat.map((t) => t !== "??") };
   }
   if (!text.length) throw new Error("empty pattern");
-  const bytes: number[] = [];
-  for (let i = 0; i < text.length; i++) {
+  // "ascii" is encoded as UTF-8: identical for ASCII, and correct for other alphabets
+  const bytes: number[] = kind === "ascii" ? [...new TextEncoder().encode(text)] : [];
+  if (kind === "utf16") for (let i = 0; i < text.length; i++) {
     const c = text.charCodeAt(i);
-    if (kind === "ascii") bytes.push(c & 0xff);
-    else bytes.push(c & 0xff, c >> 8);
+    bytes.push(c & 0xff, c >> 8);
   }
   return { bytes, mask: bytes.map(() => true) };
 }

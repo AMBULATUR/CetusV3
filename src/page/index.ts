@@ -11,6 +11,7 @@
  */
 import { DEFAULT_CONFIG, PageConfig } from "./module-rec";
 import { installHooks, Registry } from "./hooks";
+import { installEngines } from "./engines";
 
 // Nothing is published on `window` for page scripts to find: the instance registry (and with it every
 // WebAssembly.Memory) stays inside this closure. Double injection is detected through the native-function
@@ -69,6 +70,7 @@ if (!Object.prototype.hasOwnProperty.call(window, "__cetusNative")) {
   window.addEventListener("pagehide", () => emit("quit", { all: true }));
 
   installHooks({ cfg: () => cfg, ready: () => readyP, registry, emit, log });
+  installEngines({ cfg: () => cfg, instances: registry.instances, emit });
   window.dispatchEvent(new CustomEvent("cetus:hello"));
 }
 export {};
