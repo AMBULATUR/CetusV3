@@ -1,5 +1,7 @@
 import { ModuleRec, PageConfig } from "./module-rec";
 import { CetusInstance, Emit } from "./instance";
+import { addInstance } from "./registry";
+import { exportsOf } from "./native";
 
 export interface Registry {
   instances: CetusInstance[];
@@ -57,7 +59,7 @@ export function installHooks(opts: {
   // Index loops and character tests only: page scripts may have replaced array / string methods.
   const { keys, create, freeze, defineProperty, getPrototypeOf } = Object;
   const publicInstance = (inst: CetusInstance, instance: WebAssembly.Instance): WebAssembly.Instance => {
-    const real = instance.exports as Record<string, unknown>;
+    const real = exportsOf(instance) as Record<string, unknown>;
     const original: Record<string, boolean> = create(null);
     const declared = inst.rec.model?.exports;
     if (declared) for (let i = 0; i < declared.length; i++) original[declared[i]!.name] = true;
@@ -78,7 +80,7 @@ export function installHooks(opts: {
   const finish = (inst: CetusInstance, instance: WebAssembly.Instance, importObject: any): WebAssembly.Instance => {
     try {
       inst.attach(instance, importObject);
-      opts.registry.instances.push(inst);
+      addInstance(opts.registry.instances, inst);
       opts.emit("instance", inst.info());
       opts.log(`instance #${inst.id} ready` + (inst.memory ? `, memory ${(inst.memory.buffer.byteLength / 65536) | 0} pages` : ", NO MEMORY FOUND"));
     } catch (e) {

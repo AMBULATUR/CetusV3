@@ -14,6 +14,7 @@ import { DEFAULT_CONFIG, PageConfig } from "./module-rec";
 import { installHooks, Registry } from "./hooks";
 import { installEngines } from "./engines";
 import { pageChannel } from "../shared/channel";
+import { eachInstance, findInstance, largestInstance } from "./registry";
 
 // Nothing is published on `window` for page scripts to find: the instance registry (and with it every
 // WebAssembly.Memory) stays inside this closure. Double injection is detected through the native-function
@@ -47,18 +48,22 @@ if (!Object.prototype.hasOwnProperty.call(window, "__cetusNative")) {
       rid = req.rid;
       let result: unknown;
       if (req.inst === -1) {
-        if (req.op === "list") result = registry.instances.map((i) => i.info());
+        if (req.op === "list") {
+          const out: unknown[] = [];
+          eachInstance(registry.instances, (i) => { out[out.length] = i.info(); });
+          result = out;
+        }
         else if (req.op === "script.run" || req.op === "script.stop") {
           // hotkey path: no explicit instance — use the one with memory (largest wins)
-          const cands = registry.instances.filter((i) => i.memory);
-          const pick = (req.args?.inst !== undefined ? cands.find((i) => i.id === req.args.inst) : null) ?? cands.sort((a, b) => b.memory!.buffer.byteLength - a.memory!.buffer.byteLength)[0];
+          const asked = req.args?.inst !== undefined ? findInstance(registry.instances, req.args.inst) : null;
+          const pick = asked?.memory ? asked : largestInstance(registry.instances);
           if (!pick) throw new Error("no WebAssembly instance in this frame");
           result = await pick.handle(req.op, req.args);
         }
-        else if (req.op === "announce") { for (const i of registry.instances) emit("instance", i.info()); result = true; }
+        else if (req.op === "announce") { eachInstance(registry.instances, (i) => emit("instance", i.info())); result = true; }
         else throw new Error("unknown global op " + req.op);
       } else {
-        const inst = registry.instances.find((i) => i.id === req.inst);
+        const inst = findInstance(registry.instances, req.inst);
         if (!inst) throw new Error("instance no longer exists (page reloaded?)");
         result = await inst.handle(req.op, req.args);
       }

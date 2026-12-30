@@ -1,6 +1,6 @@
 import { ModuleRec, PageConfig } from "./module-rec";
 import { WatchMem } from "./watchmem";
-import { nativeCompile } from "./native";
+import { nativeCompile, exportsOf, isMemory, pin } from "./native";
 import { ScanSession, AllScan, ScanParams, parsePattern, findPattern } from "./scan";
 import { StringStore, StringScanParams, StringQuery } from "./strings";
 import { ValType, TYPE_INFO, isValType, readVal, writeVal, parseVal, enc, Val, fmtVal } from "../shared/codec";
@@ -88,27 +88,30 @@ export class CetusInstance {
 
   // ------------------------------------------------------------ attach ------
   attach(instance: WebAssembly.Instance | null, importObject: any): void {
-    this.exps = (instance?.exports as any) ?? {};
+    this.exps = instance ? (exportsOf(instance) as any) : {};
+    // for-in, not Object.values: a replaced built-in would be handed the real exports object
+    for (const k in this.exps) pin(this.exps[k]);
     const m = this.rec.model;
     let mem: unknown = null;
     if (m) {
       const imp = m.imports.find((i) => i.kind === 2);
       if (imp) mem = importObject?.[imp.module]?.[imp.field];
-      if (!(mem instanceof WebAssembly.Memory)) {
+      if (!isMemory(mem)) {
         const ex = m.exports.find((e) => e.kind === 2 && e.index === 0);
         if (ex) mem = this.exps[ex.name];
       }
     }
-    if (!(mem instanceof WebAssembly.Memory) && this.exps.__c_mem instanceof WebAssembly.Memory) mem = this.exps.__c_mem;
-    if (!(mem instanceof WebAssembly.Memory)) {
-      for (const v of Object.values(this.exps)) if (v instanceof WebAssembly.Memory) { mem = v; break; }
+    if (!isMemory(mem) && isMemory(this.exps.__c_mem)) mem = this.exps.__c_mem;
+    if (!isMemory(mem)) {
+      for (const k in this.exps) if (isMemory(this.exps[k])) { mem = this.exps[k]; break; }
     }
-    if (!(mem instanceof WebAssembly.Memory) && importObject && typeof importObject === "object") {
+    if (!isMemory(mem) && importObject && typeof importObject === "object") {
       outer: for (const mod of Object.values(importObject)) {
-        if (mod && typeof mod === "object") for (const v of Object.values(mod as object)) if (v instanceof WebAssembly.Memory) { mem = v; break outer; }
+        if (mod && typeof mod === "object") for (const v of Object.values(mod as object)) if (isMemory(v)) { mem = v; break outer; }
       }
     }
-    this.memory = mem instanceof WebAssembly.Memory ? mem : null;
+    this.memory = isMemory(mem) ? mem : null;
+    pin(this.memory);
     const sh = this.rec.rr?.shared;
     if (sh && this.memory) {
       this.wm = new WatchMem(this.memory, sh.ctrl);

@@ -10,6 +10,7 @@
  */
 import { ModuleRec, PageConfig } from "./module-rec";
 import { CetusInstance, Emit } from "./instance";
+import { addInstance } from "./registry";
 
 declare const $gameParty: unknown, $gameActors: unknown, $gameVariables: unknown, $gameSwitches: unknown;
 
@@ -21,6 +22,7 @@ export interface Root {
 }
 
 export const RECORD = 64;
+const reflectApply = Reflect.apply;
 const PAGES = 16;
 const CAPACITY = (PAGES * 65536) / RECORD;
 const MAX_DEPTH = 6;
@@ -154,13 +156,13 @@ export function installEngines(opts: { cfg: () => PageConfig; instances: CetusIn
     created.attach(null, {});
     created.memory = m.memory;
     // sync around every request so reads are fresh and writes reach the game at once
-    const handle = created.handle.bind(created);
+    const handle = created.handle; // no .bind(): a replaced Function.prototype.bind would receive the instance
     created.handle = async (op, args) => {
       m.sync();
-      try { return await handle(op, args); } finally { m.sync(); }
+      try { return await reflectApply(handle, created, [op, args]); } finally { m.sync(); }
     };
     inst = created;
-    opts.instances.push(created);
+    addInstance(opts.instances, created);
     opts.emit("instance", created.info());
   }, 1000);
 
