@@ -40,7 +40,9 @@ export function toolsView(ctx: Ctx): View {
             opts.sharedCtrl = v; bad.textContent = "";
           } catch (e) { bad.textContent = errMsg(e); }
         };
-        return h("div", { class: "stack" }, field("Shared watch table address (threaded apps)", i, "Where multi-threaded (shared-memory) modules keep their watchpoint table: 800 bytes in linear memory, default 0x20. Change it if the app uses low memory there; Cetus falls back automatically if a data segment overlaps."), bad);
+        return h("div", { class: "stack" },
+          cb("Watchpoints in Web Workers (threaded apps)", "sharedCtrlOptIn", "Writes a watch table into the app's linear memory. Enable only if you know the app never uses that range: Cetus cannot verify it, and a wrong address corrupts the app."),
+          field("Reserved watch table address", i, "Start of the 800 bytes you reserved, a multiple of 8. Used only when the option above is on."), bad);
       })(),
       field("Console logging", select<string>([["0", "off"], ["1", "verbose"]], String(opts.logLevel), (v) => (opts.logLevel = Number(v)))),
       h("div", { class: "row" }, h("button", { class: "primary", onclick: async () => { await saveOptions(opts); toast("Saved. Instrumentation options apply to pages loaded afterwards — reload the target tab.", "ok", 5000); } }, "Save settings"),

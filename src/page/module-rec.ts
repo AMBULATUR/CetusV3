@@ -1,3 +1,4 @@
+import { NativeModule } from "./native";
 import { ModuleModel, parseModule } from "../wasm/module";
 import { moduleIdentity } from "../decomp/annotations";
 import { rewriteModule, RewriteResult, FunctionPatch, InstrumentConfig, BpRequest, CTRL } from "../wasm/rewrite";
@@ -7,9 +8,9 @@ import { CodeMatcher, SiteResult } from "../wasm/codematch";
 import { CodeAnchor, sitesOn } from "../shared/codeanchor";
 
 /**
- * An imported memory arrives populated by the application, so a control block placed in it cannot be proven
- * free from the module alone. It is only trusted when the memory object is at hand (instantiate paths) and the
- * whole block range currently reads as zero.
+ * Extra guard on top of the user's reservation: an imported memory arrives populated by the application, so the
+ * block is refused if the memory object is not at hand or the range already holds data. Zero bytes alone never
+ * permit anything - they do not show that the application will not use the range later.
  */
 function importedMemoryFree(model: ModuleModel | null, imports: unknown, ctrl: number): boolean {
   try {
@@ -53,7 +54,10 @@ export interface PageConfig {
   logLevel: number;
   /** line breakpoints saved for this page (compiled in at load time) */
   lineBps: { func: number; off: number; enabled: boolean; cond?: string; pause?: boolean }[];
-  /** where threaded (shared-memory) modules keep their watch table; must be a free, 8-byte aligned address */
+  /**
+   * Where threaded (shared-memory) modules keep their watch table: an 8-byte aligned address the USER reserved.
+   * Absent or 0 = never write one (no address can be proven unused from the module or from its current contents).
+   */
   sharedCtrl?: number;
   /** code anchors of this page's cheat-table rows: when the module changed they are searched for at load time */
   codeAnchors?: { bid: string; anchor: CodeAnchor }[];
@@ -142,7 +146,9 @@ export class ModuleRec {
       this.error = "parse failed: " + (e as Error).message;
       return;
     }
-    this.importedFree = importedMemoryFree(this.model, imports, this.sharedCtrl);
+    const reserved = !!cfg.sharedCtrl;
+    this.importedFree = reserved && importedMemoryFree(this.model, imports, this.sharedCtrl);
+    if (!reserved && this.model.memories[0]?.limits.shared) this.notes.push("watchpoints do not reach Web Workers: no shared-memory block is reserved (Tools)");
     const bps: BpRequest[] = (cfg.lineBps ?? []).map((b) => ({ func: b.func, off: b.off, enabled: b.enabled }));
     this.matchCodeAnchors(cfg, bps);
     const attempts: { label: string; cfg: InstrumentConfig | null; patches: FunctionPatch[]; bps: BpRequest[] }[] = [
@@ -154,10 +160,10 @@ export class ModuleRec {
     ];
     for (const a of attempts) {
       try {
-        const rr = rewriteModule(this.model, { instrument: a.cfg, patches: a.patches, bps: a.bps, shared: { ctrl: this.sharedCtrl, importedMemoryFree: this.importedFree } });
+        const rr = rewriteModule(this.model, { instrument: a.cfg, patches: a.patches, bps: a.bps, shared: reserved ? { ctrl: this.sharedCtrl, reserved, importedMemoryFree: this.importedFree } : null });
         if (!WebAssembly.validate(rr.bytes as BufferSource)) {
           let why = "validation failed";
-          try { new WebAssembly.Module(rr.bytes as BufferSource); } catch (e) { why = (e as Error).message; }
+          try { new NativeModule(rr.bytes as BufferSource); } catch (e) { why = (e as Error).message; }
           throw new Error(why);
         }
         this.rr = rr;
@@ -231,7 +237,7 @@ export class ModuleRec {
   workerBytes(): { bytes: Uint8Array; instrumented: boolean } {
     if (this.model && this.rr?.shared && this.instrument) {
       try {
-        const rr = rewriteModule(this.model, { instrument: { ...this.instrument, funcHooks: false }, patches: this.patchList, bps: this.rr.bp.reqs, shared: { ctrl: this.rr.shared.ctrl, ring: true, importedMemoryFree: this.importedFree } });
+        const rr = rewriteModule(this.model, { instrument: { ...this.instrument, funcHooks: false }, patches: this.patchList, bps: this.rr.bp.reqs, shared: { ctrl: this.rr.shared.ctrl, ring: true, reserved: true, importedMemoryFree: this.importedFree } });
         if (rr.shared?.ring && rr.K === 0 && WebAssembly.validate(rr.bytes as BufferSource)) return { bytes: rr.bytes, instrumented: true };
         this.notes.push("worker-safe instrumented build was not produced; workers get the plain module");
       } catch (e) {

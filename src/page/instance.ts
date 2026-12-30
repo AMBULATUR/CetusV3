@@ -1,5 +1,6 @@
 import { ModuleRec, PageConfig } from "./module-rec";
 import { WatchMem } from "./watchmem";
+import { nativeCompile } from "./native";
 import { ScanSession, AllScan, ScanParams, parsePattern, findPattern } from "./scan";
 import { StringStore, StringScanParams, StringQuery } from "./strings";
 import { ValType, TYPE_INFO, isValType, readVal, writeVal, parseVal, enc, Val, fmtVal } from "../shared/codec";
@@ -1127,8 +1128,7 @@ export class CetusInstance {
     const rr = rewriteModule(m, { instrument: null, patches: [{ index: a.index, code: fromHex(a.code), locals: a.locals ? fromHex(a.locals) : null }] });
     try {
       // use the native compile so this validation never re-enters our own hook
-      const native = (globalThis as any).__cetusNative;
-      await (native?.compile ?? WebAssembly.compile)(rr.bytes as BufferSource);
+      await nativeCompile(rr.bytes as BufferSource);
       return { ok: true };
     } catch (e) {
       return { ok: false, error: (e as Error).message };

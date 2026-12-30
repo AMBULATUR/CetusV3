@@ -6,7 +6,10 @@
 export function neutralizeFormula(c: string | number): string {
   if (typeof c === "number") return String(c);
   if (/^[+-]?(\d+\.?\d*|\.\d+)(e[+-]?\d+)?$/i.test(c)) return c;
-  return /^[\t\r\n ]*[=+\-@]|^[\t\r]/.test(c) ? "'" + c : c;
+  // A spreadsheet may split on another separator than we wrote (";" in many locales) or strip quotes, so a
+  // formula must not start a cell after any of those either. ＝＋－＠ are full-width = + - @.
+  const s = c.replace(/([,;\t\r\n]["\s]*)([=+\-@\uff1d\uff0b\uff0d\uff20])/g, "$1'$2");
+  return /^["\s]*[=+\-@\uff1d\uff0b\uff0d\uff20]|^[\t\r\n]/.test(s) ? "'" + s : s;
 }
 
 export function rowsToCsv(rows: (string | number)[][]): string {

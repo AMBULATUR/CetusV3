@@ -93,6 +93,11 @@ export interface SharedWatchOptions {
    */
   ring?: boolean;
   /**
+   * The application reserved `ctrl .. ctrl + CTRL.SIZE` and never uses it. Only the person who knows the
+   * application can state this; without it no block is placed in linear memory.
+   */
+  reserved?: boolean;
+  /**
    * The caller verified that the control block range of an IMPORTED memory is unused (all zero) right now.
    * Without it an imported memory is rejected: its contents belong to the application, and instrumented
    * loads / stores would read them as watchpoint flags, addresses and freeze values.
@@ -873,9 +878,10 @@ function nameSet(slots: number, funcSlots: number): GlobalNames {
 }
 
 /** Why a control block cannot live at `ctrl` in this module (null = it can). */
-export function sharedUnsupported(m: ModuleModel, ctrl: number, importedMemoryFree = false): string | null {
+export function sharedUnsupported(m: ModuleModel, ctrl: number, importedMemoryFree = false, reserved = false): string | null {
   const mem = m.memories[0];
   if (!mem) return "module has no memory";
+  if (!reserved) return "no address range is reserved for the control block";
   if (mem.imported && !importedMemoryFree) return "memory is imported and its contents are not known to be unused at the control block";
   if (!mem.limits.shared) return "memory is not shared";
   if (mem.limits.memory64) return "memory64";
@@ -912,7 +918,7 @@ export function rewriteModule(m: ModuleModel, opts: RewriteOptions = {}): Rewrit
   // ---- watch table in shared linear memory? (threaded builds) ----------------------------------------
   let shared: { ctrl: number; ring: boolean } | null = null;
   if (opts.shared && (doWrite || doRead)) {
-    const why = sharedUnsupported(m, opts.shared.ctrl, !!opts.shared.importedMemoryFree);
+    const why = sharedUnsupported(m, opts.shared.ctrl, !!opts.shared.importedMemoryFree, !!opts.shared.reserved);
     if (why) warnings.push(`shared-memory watchpoints disabled: ${why}`);
     else shared = { ctrl: opts.shared.ctrl, ring: !!opts.shared.ring };
   }

@@ -190,6 +190,7 @@ export function codeView(ctx: Ctx): View {
       if (!name) return;
       const patches = await loadPatches();
       const url = pageKey(ctx.target());
+      if (!url) return showMsg("This frame has no usable origin, so patches cannot be saved for it.", "err");
       patches.push({ name, url, enabled: true, created: Date.now(), functionPatches: [{ index: cur!.index, code: a.code, ...(a.locals ? { locals: a.locals } : {}) }] });
       await savePatches(patches);
       setEdit(false);
@@ -239,6 +240,7 @@ export function codeView(ctx: Ctx): View {
       try {
         const p = JSON.parse(await imp.files![0]!.text()) as SavedPatch;
         if (!Array.isArray(p.functionPatches)) throw new Error("not a Cetus patch file");
+        if (!url) throw new Error("this frame has no usable origin, so patches cannot be saved for it");
         const all = await loadPatches(); all.push({ ...p, url, enabled: true }); await savePatches(all); void draw();
       } catch (e) { toast(errMsg(e), "error"); }
     };

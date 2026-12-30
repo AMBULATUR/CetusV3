@@ -26,7 +26,7 @@ export function installHooks(opts: {
     Module: W.Module as typeof WebAssembly.Module,
     Instance: W.Instance as typeof WebAssembly.Instance,
   };
-  Object.defineProperty(window, "__cetusNative", { value: N, enumerable: false });
+  Object.defineProperty(window, "__cetusNative", { value: true, enumerable: false }); // double-injection marker only
   const modRecs = new WeakMap<object, ModuleRec>();
 
   const prepare = (src: BufferSource, imports?: unknown): ModuleRec => {
@@ -50,31 +50,41 @@ export function installHooks(opts: {
     if (rec.rr && rec.rr.K) importObject.__cetus = inst.imports;
     return inst;
   };
-  // Cetus must never break the host page: every bookkeeping step is guarded.
   // Exports that only exist because Cetus added them (the memory, watch globals, ...) must not be visible to
-  // the page: they would hand it memory the original module deliberately kept private.
-  const hideInternalExports = (inst: CetusInstance, instance: WebAssembly.Instance | null) => {
-    try {
-      if (!instance) return;
-      const original = new Set((inst.rec.model?.exports ?? []).map((e) => e.name));
-      const real = instance.exports as Record<string, unknown>;
-      const keys = Object.keys(real);
-      if (!keys.some((n) => n.startsWith("__c_") && !original.has(n))) return;
-      const pub: Record<string, unknown> = Object.create(null);
-      for (const n of keys) if (!(n.startsWith("__c_") && !original.has(n))) pub[n] = real[n];
-      Object.defineProperty(instance, "exports", { value: Object.freeze(pub), enumerable: true, configurable: true });
-    } catch { /* leave the exports as they are */ }
+  // the page: they would hand it memory the original module deliberately kept private. Shadowing `exports` on the
+  // real instance is not enough - the native prototype getter (also the one of another frame) still reads it. So the
+  // page gets a stand-in object with no internal slot, and never a reference to the real instance.
+  // Index loops and character tests only: page scripts may have replaced array / string methods.
+  const { keys, create, freeze, defineProperty, getPrototypeOf } = Object;
+  const publicInstance = (inst: CetusInstance, instance: WebAssembly.Instance): WebAssembly.Instance => {
+    const real = instance.exports as Record<string, unknown>;
+    const original: Record<string, boolean> = create(null);
+    const declared = inst.rec.model?.exports;
+    if (declared) for (let i = 0; i < declared.length; i++) original[declared[i]!.name] = true;
+    const names = keys(real);
+    const pub: Record<string, unknown> = create(null);
+    let hidden = false;
+    for (let i = 0; i < names.length; i++) {
+      const n = names[i]!;
+      if (n[0] === "_" && n[1] === "_" && n[2] === "c" && n[3] === "_" && !original[n]) hidden = true;
+      else pub[n] = real[n];
+    }
+    if (!hidden) return instance;
+    const facade = create(getPrototypeOf(instance)) as WebAssembly.Instance;
+    defineProperty(facade, "exports", { value: freeze(pub), enumerable: true });
+    return facade;
   };
-  const finish = (inst: CetusInstance, instance: WebAssembly.Instance | null, importObject: any) => {
+  // Cetus must never break the host page: bookkeeping is guarded. Returns what the page may see.
+  const finish = (inst: CetusInstance, instance: WebAssembly.Instance, importObject: any): WebAssembly.Instance => {
     try {
       inst.attach(instance, importObject);
-      hideInternalExports(inst, instance);
       opts.registry.instances.push(inst);
       opts.emit("instance", inst.info());
       opts.log(`instance #${inst.id} ready` + (inst.memory ? `, memory ${(inst.memory.buffer.byteLength / 65536) | 0} pages` : ", NO MEMORY FOUND"));
     } catch (e) {
       console.error("[cetus] failed to register instance", e);
     }
+    return publicInstance(inst, instance); // not guarded: failing is better than leaking
   };
   const withTimeout = async () => {
     await Promise.race([opts.ready(), new Promise((r) => setTimeout(r, 400))]);
@@ -209,15 +219,14 @@ export function installHooks(opts: {
       if (!rec) { rec = new ModuleRec(new Uint8Array(0), { ...opts.cfg(), enabled: false }); ensureNoopImports(src, imports); }
       const inst = makeInstance(rec, imports);
       const instance = await N.instantiate(src, imports);
-      finish(inst, instance, imports);
-      return instance;
+      return finish(inst, instance, imports);
     }
     await withTimeout();
     const rec = prepare(src, imports);
     const inst = makeInstance(rec, imports);
     const res = await N.instantiate(rec.out, imports);
     modRecs.set(res.module, rec);
-    finish(inst, res.instance, imports);
+    res.instance = finish(inst, res.instance, imports);
     return res;
   };
   if (N.instantiateStreaming) {
@@ -229,7 +238,7 @@ export function installHooks(opts: {
       const inst = makeInstance(rec, imports);
       const out = await N.instantiate(rec.out, imports);
       modRecs.set(out.module, rec);
-      finish(inst, out.instance, imports);
+      out.instance = finish(inst, out.instance, imports);
       return out;
     };
   }
@@ -251,9 +260,7 @@ export function installHooks(opts: {
       let rec = modRecs.get(module);
       if (!rec) { rec = new ModuleRec(new Uint8Array(0), { ...opts.cfg(), enabled: false }); ensureNoopImports(module, imports); }
       const inst = makeInstance(rec, imports);
-      const instance = new target(module, imports);
-      finish(inst, instance, imports);
-      return instance;
+      return finish(inst, new target(module, imports), imports);
     },
   });
 }

@@ -4,7 +4,8 @@
  * matching instruction or expression in the others via the WASM offsets every node carries.
  */
 import { h, toast, errMsg, modal, copyText, download, iconBtn, select, clear, debounce } from "../ui";
-import { rpc, loadAnnotations, saveAnnotations } from "../api";
+import { rpc, loadAnnotations, saveAnnotations, getCurrent, Target } from "../api";
+import { isActiveModule } from "../../shared/moduleguard";
 import { Ctx } from "../ctx";
 import { FuncIR } from "../../decomp/ir";
 import { renderPseudo, renderIR, toText, Doc, Line, Seg, SymRef, Conf, PseudoResult } from "../../decomp/render";
@@ -16,6 +17,8 @@ export function decompPane(ctx: Ctx, hooks: { onSelect: (off: number | null) => 
   let ir: FuncIR | null = null;
   let ann: Annotations | null = null;
   let moduleId = "";
+  /** the target whose module `ann` belongs to */
+  let annTarget: Target | null = null;
   let mode: Mode = "pseudo";
   let selOff: number | null = null;
   let busy = false;
@@ -28,21 +31,32 @@ export function decompPane(ctx: Ctx, hooks: { onSelect: (off: number | null) => 
   const paintTabs = () => tabs.forEach((b, m) => b.classList.toggle("active", m === mode));
 
   // ------------------------------------------------------------------------------------------ database
-  async function ensureAnn(id: string): Promise<void> {
-    if (ann && moduleId === id) return;
-    moduleId = id;
-    ann = Annotations.fromJSON(await loadAnnotations(id), id);
+  const STALE = "the target changed or reported a different module; reopen the function";
+  /** decompile on the active target, and accept the answer only if it is about that target's own module */
+  async function fetchIR(idx: number): Promise<{ r: any; t: Target }> {
+    const t = getCurrent();
+    const r = await rpc("decomp.ir", { index: idx }, t, true);
+    if (!isActiveModule(t, getCurrent(), r.moduleId)) throw new Error(STALE);
+    return { r, t: t! };
+  }
+  async function ensureAnn(id: string, t: Target): Promise<void> {
+    if (ann && moduleId === id && annTarget?.key === t.key) return;
+    const json = await loadAnnotations(id);
+    if (!isActiveModule(t, getCurrent(), id)) throw new Error(STALE);
+    const db = Annotations.fromJSON(json, id);
+    ann = db; moduleId = id; annTarget = t; lastNames = "";
     // names given before this database existed (per-page rename) become project-level, as inferred
     const legacy = ctx.data().names ?? {};
-    for (const [k, v] of Object.entries(legacy)) if (v && !ann.db.funcs[k]?.name) ann.setFuncName(Number(k), v, "inferred");
+    for (const [k, v] of Object.entries(legacy)) if (v && !db.db.funcs[k]?.name) db.setFuncName(Number(k), v, "inferred");
     void pushNames();
-    const save = debounce(() => { if (ann) void saveAnnotations(ann.db); }, 400);
-    ann.onChange(() => { save(); render(); void pushNames().then((changed) => { if (changed) hooks.refreshListing(); }); });
+    const save = debounce(() => { void saveAnnotations(db.db); }, 400);
+    db.onChange(() => { save(); if (ann !== db) return; render(); void pushNames().then((changed) => { if (changed) hooks.refreshListing(); }); });
   }
   /** other views (Functions, traces, Debugger) show the same names */
   let lastNames = "";
   async function pushNames(): Promise<boolean> {
-    if (!ann) return false;
+    const t = annTarget;
+    if (!ann || !isActiveModule(t, getCurrent(), moduleId)) return false;
     const names: Record<string, string> = {};
     for (const [k, f] of Object.entries(ann.db.funcs)) if (f.name) names[k] = f.name;
     const sig = JSON.stringify(names);
@@ -50,18 +64,18 @@ export function decompPane(ctx: Ctx, hooks: { onSelect: (off: number | null) => 
     // names that were removed must be removed in the page too
     const gone = Object.keys(JSON.parse(lastNames || "{}")).filter((k) => !(k in names));
     lastNames = sig;
-    for (const k of gone) await rpc("mod.rename", { index: Number(k), name: "" }, undefined, true).catch(() => {});
-    await rpc("mod.names", { names }, undefined, true).catch(() => {});
+    for (const k of gone) await rpc("mod.rename", { index: Number(k), name: "" }, t, true).catch(() => {});
+    await rpc("mod.names", { names }, t, true).catch(() => {});
     return true;
   }
 
   async function load(idx: number, force = false): Promise<void> {
     if (busy) return;
-    if (!force && loadedFor === idx && ir) return render();
+    if (!force && loadedFor === idx && ir && isActiveModule(annTarget, getCurrent(), moduleId)) return render();
     busy = true;
     try {
-      const r = await rpc("decomp.ir", { index: idx }, undefined, true);
-      await ensureAnn(r.moduleId);
+      const { r, t } = await fetchIR(idx);
+      await ensureAnn(r.moduleId, t);
       ir = r.ir as FuncIR; loadedFor = idx;
       render();
     } catch (e) {
@@ -302,10 +316,10 @@ export function decompPane(ctx: Ctx, hooks: { onSelect: (off: number | null) => 
     refresh: () => render(),
     /** the ✎ button of the Code view and the pseudocode share one name */
     async renameFunc(idx: number, name: string): Promise<void> {
-      if (!ann) { const r = await rpc("decomp.ir", { index: idx }, undefined, true); await ensureAnn(r.moduleId); }
+      if (!ann || !isActiveModule(annTarget, getCurrent(), moduleId)) { const { r, t } = await fetchIR(idx); await ensureAnn(r.moduleId, t); }
       ann!.setFuncName(idx, name, ann!.db.funcs[idx]?.conf ?? "inferred");
     },
-    clear() { ir = null; loadedFor = -1; docs = null; clear(view); },
+    clear() { ir = null; loadedFor = -1; docs = null; ann = null; moduleId = ""; annTarget = null; lastNames = ""; clear(view); },
     onAnnotationsChange(f: () => void) { ann?.onChange(f); },
   };
 }

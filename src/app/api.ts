@@ -10,7 +10,7 @@ export interface InstInfo {
   patched: number[]; error: string | null; notes: string[]; hasNames: boolean; slotsUsed: number;
 }
 /** `frameUrl` is the URL the browser reports for the sending frame (never taken from the page's own message) */
-export interface Target { key: string; tabId: number; frameId: number; inst: number; title: string; tabUrl: string; frameUrl: string; info: InstInfo }
+export interface Target { key: string; tabId: number; frameId: number; inst: number; title: string; tabUrl: string; frameUrl: string; origin?: string | undefined; info: InstInfo }
 
 type Listener = () => void;
 const targets = new Map<string, Target>();
@@ -42,10 +42,10 @@ async function tabInfo(tabId: number) {
   return tabTitles.get(tabId) ?? { title: "", url: "" };
 }
 
-async function upsert(tabId: number, frameId: number, info: InstInfo, frameUrl: string) {
+async function upsert(tabId: number, frameId: number, info: InstInfo, frameUrl: string, origin?: string) {
   const key = `${tabId}:${frameId}:${info.id}`;
   const ti = await tabInfo(tabId);
-  const t: Target = { key, tabId, frameId, inst: info.id, title: ti.title, tabUrl: ti.url, frameUrl: frameUrl || ti.url, info };
+  const t: Target = { key, tabId, frameId, inst: info.id, title: ti.title, tabUrl: ti.url, frameUrl: frameUrl || ti.url, origin, info };
   const old = targets.get(key);
   const had = !!old;
   const sig = (i: InstInfo) => [i.memBytes, i.funcs, i.instrumented, i.hasMemory, i.error, i.patched.length, i.features.write, i.features.read, i.features.funcHooks].join("|");
@@ -88,7 +88,7 @@ export function initApi(): void {
     if (!msg || msg.cetus !== "event" || sender.tab?.id === undefined) return;
     const tabId = sender.tab.id;
     const frameId = sender.frameId ?? 0;
-    if (msg.type === "instance") void upsert(tabId, frameId, msg.data as InstInfo, sender.url ?? "");
+    if (msg.type === "instance") void upsert(tabId, frameId, msg.data as InstInfo, sender.url ?? "", sender.origin);
     else if (msg.type === "quit") removeWhere((t) => t.tabId === tabId && t.frameId === frameId);
     else {
       const t = getTargets().find((x) => x.tabId === tabId && x.frameId === frameId && (msg.data?.inst === undefined || x.inst === msg.data.inst));
@@ -148,7 +148,7 @@ export async function reloadTarget(): Promise<void> {
 // Derived from the frame URL the browser attached to the message, not from `info.url`: the latter is page-controlled.
 export const pageKey = (t: Target | null = current): string => {
   if (!t) return "";
-  return pageKeyFromUrl(t.frameUrl);
+  return pageKeyFromUrl(t.frameUrl, t.origin);
 };
 
 export interface Bookmark {
@@ -182,6 +182,7 @@ export async function loadPageData(key = pageKey()): Promise<PageData> {
   return { bookmarks: d.bookmarks ?? [], names: d.names ?? {}, breakpoints: d.breakpoints ?? [], baseline: d.baseline, lineBps: d.lineBps ?? [], dissect: d.dissect };
 }
 export async function savePageData(d: PageData, key = pageKey()): Promise<void> {
+  if (!key) return;
   const all = ((await chrome.storage.local.get(DATA_KEY))[DATA_KEY] ?? {}) as Record<string, PageData>;
   all[key] = d;
   await chrome.storage.local.set({ [DATA_KEY]: all });
@@ -209,8 +210,10 @@ export interface Options {
   funcHooks: boolean; funcSlots: number; pauseOnHit: boolean; logLevel: number;
   /** address of the shared-memory watch table for threaded modules (default 0x20) */
   sharedCtrl: number;
+  /** the user states that the application never uses the block at `sharedCtrl`; off = no block is written */
+  sharedCtrlOptIn: boolean;
 }
-export const DEFAULT_OPTIONS: Options = { enabled: true, openMode: "tab", wpCount: 8, enableWatchpoints: 7, funcHooks: true, funcSlots: 8, pauseOnHit: false, logLevel: 0, sharedCtrl: 0x20 };
+export const DEFAULT_OPTIONS: Options = { enabled: true, openMode: "tab", wpCount: 8, enableWatchpoints: 7, funcHooks: true, funcSlots: 8, pauseOnHit: false, logLevel: 0, sharedCtrl: 0x20, sharedCtrlOptIn: false };
 export async function loadOptions(): Promise<Options> {
   const o = ((await chrome.storage.local.get("savedOptions")).savedOptions ?? {}) as Partial<Options>;
   return { ...DEFAULT_OPTIONS, ...o };

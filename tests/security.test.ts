@@ -40,15 +40,15 @@ describe("control block in imported memory (CWE-200 / rewriter)", () => {
   const defined = parseModule(compile(`(module (memory (export "mem") 1 1 shared) ${body})`));
 
   it("is refused for an imported memory unless the caller verified the range is unused", () => {
-    expect(sharedUnsupported(imported, CTRL.DEFAULT_ADDR)).toMatch(/imported/);
-    expect(sharedUnsupported(imported, CTRL.DEFAULT_ADDR, true)).toBeNull();
-    const a = rewriteModule(imported, { instrument: noCfg, shared: { ctrl: CTRL.DEFAULT_ADDR } });
+    expect(sharedUnsupported(imported, CTRL.DEFAULT_ADDR, false, true)).toMatch(/imported/);
+    expect(sharedUnsupported(imported, CTRL.DEFAULT_ADDR, true, true)).toBeNull();
+    const a = rewriteModule(imported, { instrument: noCfg, shared: { reserved: true, ctrl: CTRL.DEFAULT_ADDR } });
     expect(a.shared).toBeNull();
-    const b = rewriteModule(imported, { instrument: noCfg, shared: { ctrl: CTRL.DEFAULT_ADDR, importedMemoryFree: true } });
+    const b = rewriteModule(imported, { instrument: noCfg, shared: { reserved: true, ctrl: CTRL.DEFAULT_ADDR, importedMemoryFree: true } });
     expect(b.shared).not.toBeNull();
   });
   it("is still allowed for a memory the module defines itself", () => {
-    expect(sharedUnsupported(defined, CTRL.DEFAULT_ADDR)).toBeNull();
+    expect(sharedUnsupported(defined, CTRL.DEFAULT_ADDR, false, true)).toBeNull();
   });
   it("WatchMem.init never overwrites application data", () => {
     const mem = new WebAssembly.Memory({ initial: 1, maximum: 1, shared: true });

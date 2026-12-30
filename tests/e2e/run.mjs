@@ -227,7 +227,7 @@ ok((await rpc(id, "readValues", { items: [{ addr: 0x1e024, type: "i32" }] }))[0]
 r = await rpc(id, "script.run", { id: "bad", code: "Helth = 1", rows }); await new Promise((x) => setTimeout(x, 100));
 ok(/Did you mean Health/.test((await rpc(id, "script.status", { id: "bad" })).error), "typo gives a helpful error");
 // hotkeys live in the content script: store a script, press the keys in the page (workspace tab is closed)
-const key = new URL(url).host + "/";
+const key = "http://" + new URL(url).host + "/";
 await sw.evaluate(([key, rows]) => chrome.storage.local.set({
   cetusPageData: { [key]: { bookmarks: rows.map((r, i) => ({ id: "b" + i, desc: r.label, type: r.type, addr: r.addr ?? 0, ...(r.ptr ? { ptr: r.ptr } : {}), ...(r.len ? { len: r.len } : {}), freeze: false })), names: {}, breakpoints: [] } },
   cetusScripts: { folders: [{ id: "f", name: "mockTesting", scripts: [
@@ -273,7 +273,7 @@ appTabs = await sw.evaluate(async () => (await chrome.runtime.getContexts({ cont
 ok(appTabs === 1, "second click focuses the existing tab instead of opening another");
 
 console.log("patching survives reload");
-const host = new URL(url).host + "/";
+const host = "http://" + new URL(url).host + "/";
 await sw.evaluate(([host, dmg]) => chrome.storage.local.set({ savedPatches: [{ name: "nodamage", url: host, enabled: true, functionPatches: [{ index: dmg, code: "0b" }] }] }), [host, dmg]);
 await p.reload();
 await p.evaluate(() => window.ready);

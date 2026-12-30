@@ -58,7 +58,7 @@ describe("read watchpoints hook every kind of load", () => {
 describe("shared-memory watch table", () => {
   it("main-thread build reads its slots from linear memory (no per-instance globals)", async () => {
     const m = parseModule(compile(wat(false)));
-    const rr = rewriteModule(m, { instrument: noCfg, shared: { ctrl: CTRL.DEFAULT_ADDR } });
+    const rr = rewriteModule(m, { instrument: noCfg, shared: { reserved: true, ctrl: CTRL.DEFAULT_ADDR } });
     expect(rr.shared).toEqual({ ctrl: CTRL.DEFAULT_ADDR, ring: false });
     expect(rr.globals.addr).toEqual([]);
     const hits: number[][] = [];
@@ -77,11 +77,11 @@ describe("shared-memory watch table", () => {
 
   it("falls back to globals (with a warning) when the memory is not shared or the block is occupied", () => {
     const plain = parseModule(compile(`(module (memory 1) (func (export "f") i32.const 0 i32.load drop))`));
-    const a = rewriteModule(plain, { instrument: noCfg, shared: { ctrl: 0x20 } });
+    const a = rewriteModule(plain, { instrument: noCfg, shared: { reserved: true, ctrl: 0x20 } });
     expect(a.shared).toBeNull();
     expect(a.warnings.join()).toMatch(/not shared/);
     const busy = parseModule(compile(`(module (memory 1 1 shared) (data (i32.const 0x40) "hello") (func (export "f") i32.const 0 i32.load drop))`));
-    const b = rewriteModule(busy, { instrument: noCfg, shared: { ctrl: 0x20 } });
+    const b = rewriteModule(busy, { instrument: noCfg, shared: { reserved: true, ctrl: 0x20 } });
     expect(b.shared).toBeNull();
     expect(b.warnings.join()).toMatch(/overlaps/);
   });
@@ -89,7 +89,7 @@ describe("shared-memory watch table", () => {
   it("a Web Worker running the worker-safe (import-free) build trips watchpoints armed from the main thread", async () => {
     const memory = new WebAssembly.Memory({ initial: 1, maximum: 1, shared: true });
     const m = parseModule(compile(wat(true)));
-    const rr = rewriteModule(m, { instrument: noCfg, shared: { ctrl: CTRL.DEFAULT_ADDR, ring: true, importedMemoryFree: true } });
+    const rr = rewriteModule(m, { instrument: noCfg, shared: { reserved: true, ctrl: CTRL.DEFAULT_ADDR, ring: true, importedMemoryFree: true } });
     expect(rr.K).toBe(0); // no imports: nothing for a worker to be missing
     expect(WebAssembly.Module.imports(new WebAssembly.Module(rr.bytes as BufferSource)).map((i) => i.module)).toEqual(["env"]);
 
@@ -158,7 +158,7 @@ describe("line breakpoints inside Web Workers (worker-safe build)", () => {
     const m = parseModule(compile(WAT));
     const offOf = (fi: number, name: string) => { const b = m.bodies[fi]!; return disassembleBody(m.bytes, b.start, b.end).lines.find((l) => l.name === name)!.off; };
     const bps = [{ func: 0, off: offOf(0, "f32.load"), enabled: true }, { func: 1, off: offOf(1, "i32.store"), enabled: false }];
-    const rr = rewriteModule(m, { instrument: noCfg, bps, shared: { ctrl: CTRL.DEFAULT_ADDR, ring: true, importedMemoryFree: true } });
+    const rr = rewriteModule(m, { instrument: noCfg, bps, shared: { reserved: true, ctrl: CTRL.DEFAULT_ADDR, ring: true, importedMemoryFree: true } });
     expect(rr.K).toBe(0);
     expect(rr.bp.reqs.length).toBe(2);
     expect(WebAssembly.Module.imports(new WebAssembly.Module(rr.bytes as BufferSource)).map((i) => i.module)).toEqual(["env"]);

@@ -1,11 +1,14 @@
 import { h, toast, errMsg, select, field, modal, promptText, download, iconBtn, debounce } from "../ui";
 import { rpc, pageKey } from "../api";
+import { scriptScope as scopeFor } from "../../shared/pagekey";
 import { Ctx, View } from "../ctx";
 import { Script, Folder, ScriptStore, newScript, exportJson, importJson, uid } from "../../shared/scriptstore";
 import { comboFromEvent, normalizeCombo } from "../../shared/hotkey";
 import { loadScripts, saveScripts, runScriptOnTarget } from "../scriptstore";
 import { parseScript, BUILTIN_NAMES, rowIdentifier } from "../../page/script";
 import { SCRIPT_DOCS } from "../../shared/scriptdocs";
+
+const scriptScope = (t: Parameters<typeof pageKey>[0]): string => scopeFor(t ? pageKey(t) : null);
 
 export function scriptsView(ctx: Ctx): View {
   let store: ScriptStore = { folders: [] };
@@ -48,7 +51,7 @@ export function scriptsView(ctx: Ctx): View {
   async function addScript(f: Folder) {
     const name = await promptText("New script", "Script name", "New script");
     if (!name) return;
-    const s = newScript(name, pageKey(ctx.target()) || "*", "// " + name + "\n");
+    const s = newScript(name, scriptScope(ctx.target()), "// " + name + "\n");
     f.scripts.push(s); open.add(f.id); selId = s.id;
     await persist(); drawTree(); drawEditor();
   }
@@ -63,8 +66,8 @@ export function scriptsView(ctx: Ctx): View {
     name.addEventListener("input", () => { s.name = name.value; persistSoon(); });
     name.addEventListener("change", () => drawTree());
     const move = select<string>(store.folders.map((x) => [x.id, "📁 " + x.name] as [string, string]), f.id, (fid) => { const to = store.folders.find((x) => x.id === fid)!; f.scripts = f.scripts.filter((x) => x !== s); to.scripts.push(s); open.add(to.id); void persist(); drawTree(); drawEditor(); });
-    const scope = select<string>([[pageKey(ctx.target()) || "*", "this page only"], ["*", "all pages"]], s.scope === "*" ? "*" : (pageKey(ctx.target()) || "*"), (v) => { s.scope = v; void persist(); });
-    if (s.scope !== "*" && s.scope !== pageKey(ctx.target())) scope.appendChild(h("option", { value: s.scope, selected: true }, s.scope));
+    const scope = select<string>([[scriptScope(ctx.target()), "this page only"], ["*", "all pages"]], s.scope === "*" ? "*" : (scriptScope(ctx.target())), (v) => { s.scope = v; void persist(); });
+    if (s.scope !== "*" && s.scope !== scriptScope(ctx.target())) scope.appendChild(h("option", { value: s.scope, selected: true }, s.scope));
     scope.value = s.scope;
     scope.onchange = () => { s.scope = scope.value; void persist(); };
 
